@@ -8,7 +8,7 @@ Pictures and recordings go to clean-mac/.
 
 For GitHub's machines only, because it allows itself things that a person should decide.
 
-usage: clean-mac.py "path/to/Vaccuum BG.app"
+usage: clean-mac.py "path/to/Vacuum BG.app"
 """
 
 import array
@@ -16,6 +16,7 @@ import ctypes
 import math
 import os
 import random
+import re
 import shutil
 import struct
 import subprocess
@@ -24,7 +25,7 @@ import time
 import wave
 from pathlib import Path
 
-if os.environ.get("GITHUB_ACTIONS") != "true":
+if os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
     sys.exit("This is for a throwaway Mac, not for yours.")
 
 APP = Path(sys.argv[1]).resolve()
@@ -44,7 +45,7 @@ def run(*command, seconds=30):
     return subprocess.run(command, capture_output=True, text=True, timeout=seconds).stdout.strip()
 
 
-def on_screen(action, process='(first process whose bundle identifier is "dev.vaccuum-bg")'):
+def on_screen(action, process='(first process whose bundle identifier is "com.amanharshx.vacuumbg")'):
     """Reads and clicks what is on the screen, by the names that VoiceOver uses. The app's own window by default."""
     return run("osascript", "-e", f'tell application "System Events" to tell {process} to {action}')
 
@@ -64,12 +65,12 @@ def fail(what):
 
 
 def wait_for(what, happened, seconds=20):
-    end = time.time() + seconds
+    began = time.time()
     while not happened():
-        if time.time() > end:
+        if time.time() > began + seconds:
             fail(what)
-        time.sleep(0.3)
-    print("ok:", what, flush=True)
+        time.sleep(0.2)
+    print(f"ok: {what} ({time.time() - began:.1f} s)", flush=True)
     picture(what)
 
 
@@ -99,11 +100,11 @@ def open_copy(what, app, instead_of):
 def set_permission(allowed):
     """The switch in System Settings wants a password, so this goes into macOS's list, where the switch would put it."""
     run("sqlite3", Path.home() / "Library/Application Support/com.apple.TCC/TCC.db", f"update access set auth_value = "
-        f"{2 if allowed else 0} where service = 'kTCCServiceAudioCapture' and client = 'dev.vaccuum-bg'")
+        f"{2 if allowed else 0} where service = 'kTCCServiceAudioCapture' and client = 'com.amanharshx.vacuumbg'")
 
 
 def quit_app(what):
-    run("osascript", "-e", 'tell application id "dev.vaccuum-bg" to quit')
+    run("osascript", "-e", 'tell application id "com.amanharshx.vacuumbg" to quit')
     wait_for(what, lambda: not run("pgrep", "-f", APP / "Contents/MacOS"), seconds=5)
 
 
@@ -162,7 +163,10 @@ def self_test(mode, voice):
     if len(pauses) < 20 or len(talking) < 80:
         fail(f"the clip has {len(pauses)} tenths of a second of pauses and {len(talking)} of talking")
     pick = lambda sound, places, shift: [x for i in places for x in sound[start + shift + i : start + shift + i + tenth]]
-    late = int(0.1 * RATE)
+    behind = re.search(r"measured: it is ([0-9.]+) ms behind", (folder / "log.txt").read_text())
+    if not behind:
+        fail("the self-test should measure the delay")
+    late = int(float(behind[1]) / 1000 * RATE)
     gone = loudness(pick(before, pauses, 0)) - loudness(pick(after, pauses, late))
     kept = loudness(pick(after, talking, late)) - loudness([x for i in talking for x in voice[i : i + tenth]])
     print(f"{mode}: music {gone:.0f} dB quieter in the pauses, voice {kept:+.0f} dB")
@@ -226,16 +230,16 @@ hidden = OUT / "AppTranslocation" / APP.name
 shutil.copytree(APP, hidden, symlinks=True)
 open_copy("a hidden copy takes over", hidden, instead_of=APP)
 on_screen('click checkbox "Open at login" of window 1')
-wait_for("it wants to be moved first", lambda: "Move Vaccuum BG first" in on_screen("get value of every static text of sheet 1 of window 1"))
+wait_for("it wants to be moved first", lambda: "Move Vacuum BG first" in on_screen("get value of every static text of sheet 1 of window 1"))
 open_copy("the first copy is back", APP, instead_of=hidden)
 
 on_screen('click checkbox "Open at login" of window 1')
 wait_for("open at login", lambda: any(
-    "dev.vaccuum-bg" in item and "[enabled" in item for item in run("sudo", "sfltool", "dumpbtm").split("UUID:")))
+    "com.amanharshx.vacuumbg" in item and "[enabled" in item for item in run("sudo", "sfltool", "dumpbtm").split("UUID:")))
 quit_app("quits")
 
 # Someone who refuses at first, allows it later, and changes their mind while the app runs.
-run("tccutil", "reset", "AudioCapture", "dev.vaccuum-bg")
+run("tccutil", "reset", "AudioCapture", "com.amanharshx.vacuumbg")
 run("open", APP)
 wait_for("first window again", lambda: "Continue" in on_screen("get name of every button of window 1"))
 on_screen('click button "Continue" of window 1')
@@ -261,7 +265,7 @@ for moment in (0.3, 0.6, 0.9, 1.2, 1.5):
 
 for mode in ("voices", "main-speaker"):
     self_test(mode, voice)
-if crashes := list((Path.home() / "Library/Logs/DiagnosticReports").glob("*accuum*")):
+if crashes := list((Path.home() / "Library/Logs/DiagnosticReports").glob("*acuum*")):
     for file in crashes:
         shutil.copy(file, OUT)
     fail(f"it crashed: {[file.name for file in crashes]}")
