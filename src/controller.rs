@@ -72,6 +72,10 @@ impl Controller {
         }
     }
 
+    fn background(&self) -> f32 {
+        f32::from_bits(self.background.load(Relaxed))
+    }
+
     pub fn status(&self) -> Status {
         self.status
             .lock()
@@ -138,8 +142,8 @@ impl Controller {
             if new_output {
                 // The old output must not go on playing. Its filter still holds the apps back until there is a new one.
                 if let Some(now) = &running {
-                    let gone = !now.engine.is_on_current_output();
-                    now.engine.shared.silent.store(gone, Relaxed);
+                    let current = now.engine.is_on_current_output();
+                    now.engine.shared.audible.store(current, Relaxed);
                 }
                 // Plugging in headphones reports several changes in a row, and the new device needs a moment.
                 thread::sleep(Duration::from_millis(200));
@@ -155,7 +159,7 @@ impl Controller {
                 && now.mode == mode
                 && now.engine.is_on_current_output()
             {
-                now.engine.shared.silent.store(false, Relaxed);
+                now.engine.shared.audible.store(true, Relaxed);
                 match processes_of(&left_alone) {
                     Ok(left_out) if left_out != now.left_out => {
                         if now.engine.leave_out(&left_out).is_ok() {
@@ -176,7 +180,11 @@ impl Controller {
                 self.report(Status::Starting);
             }
             match self.start_engine(mode, models, &left_alone, &mut running) {
-                Ok(shared) => self.report(Status::On(shared)),
+                Ok(shared) => {
+                    self.report(Status::On(shared.clone()));
+                    // Last, because it may have been changed until now.
+                    shared.set_background(self.background());
+                }
                 Err(error) => {
                     running = None;
                     self.report(Status::Failed(error.to_string()));
@@ -199,9 +207,7 @@ impl Controller {
         };
         let left_out = processes_of(left_alone)?;
         let engine = Engine::start(model, Source::EverythingExcept(&left_out), engine::BLOCK)?;
-        engine
-            .shared
-            .set_background(f32::from_bits(self.background.load(Relaxed)));
+        engine.shared.set_background(self.background());
         let rate = Watch::sample_rate(engine.output, self.sends(|| Command::OutputChanged));
         if !engine.is_on_current_output() {
             // It changed while we were starting, perhaps before anyone was watching.
@@ -212,6 +218,7 @@ impl Controller {
         {
             engine.take_over_from(old.engine);
         }
+        engine.shared.audible.store(true, Relaxed);
         let shared = engine.shared.clone();
         *running = Some(Running {
             engine,

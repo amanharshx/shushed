@@ -1,12 +1,12 @@
 //! Decides whose voice the listener hears in Main Speaker mode.
 //!
 //! It keeps the people in front: whoever talks first, and those who take turns with them. A much quieter voice is taken
-//! for background, such as singing or another table, and so is a quieter one that fills every pause instead of taking
-//! turns.
+//! for background, such as singing or another table, and so is a quieter one that fills every short pause instead of
+//! taking turns.
 //!
 //! Every voice it knows has a `Stream` that returns only that voice, so it can tell who is talking. When it is nobody it
-//! knows, everyone is heard: after a quarter of a second if the stranger is as loud as the people in front, and later
-//! the quieter they are. Once the stranger has talked for three seconds, that voice is known as well.
+//! knows, everyone is heard: after a quarter of a second if the stranger is as loud as the people in front, and after up
+//! to five seconds if quieter. Once the stranger has talked for three seconds, that voice is known as well.
 //!
 //! Getting to know a voice takes half a second, most of it to play the model what was heard so far. That happens on a
 //! thread of its own, and everything else goes on meanwhile.
@@ -29,7 +29,7 @@ const VOICES: usize = 2;
 
 /// Everything is judged on frames of 10 ms.
 const FRAME: usize = RATE / 100;
-/// Frames to remember. A new voice is played all of them, which takes about 40 ms per second.
+/// Frames to remember. A new voice is played all of them, many at a time, which takes about 45 ms per second of sound.
 const HISTORY: usize = 1000;
 /// Share of the latest frame in what counts as "now", which so looks back over 0.15 s.
 const NOW: f32 = 0.065;
@@ -53,9 +53,14 @@ const QUIETER: i32 = 2;
 /// What is left of the doubt after each frame of a known voice: half after 1.4 s.
 const TRUST: f32 = 0.995;
 
-/// How often two known voices must follow each other within the remembered 10 s to be more than people taking turns.
-/// Measured: up to 4 times in conversations, and 6 to 37 times when one of the two is in the background.
-const CHANGES: usize = 7;
+/// A quieter voice is background when it fills at least `PAUSES` pauses of the voice in front within the remembered 10 s.
+/// A pause is shorter than `PAUSE_LENGTH` frames. Measured: 0 to 3 in conversations, even if one side keeps saying "mm",
+/// and up to 15 with someone in the background.
+const PAUSES: usize = 4;
+const PAUSE_LENGTH: usize = 25;
+/// Whoever talks alone for this many frames is heard, however quiet and whether background or not. The main speaker may
+/// have left, or someone may have turned the volume down.
+const TURN: usize = 500;
 
 /// How far the voices trail the sound given to `SpeakerLock::push`, at most, in samples at `rate`.
 pub fn delay(rate: usize) -> usize {
@@ -229,10 +234,10 @@ pub struct SpeakerLock {
 struct Together {
     /// Both are the same person.
     same: bool,
-    /// The one in front has said nothing for as long as is remembered.
-    alone: bool,
-    /// How often one followed the other.
-    changes: usize,
+    /// How many short pauses of the one in front the other has filled.
+    pauses: usize,
+    /// For how many frames now the other has been the only one talking.
+    turn: usize,
 }
 
 /// A voice that is being learned.
@@ -289,7 +294,8 @@ impl SpeakerLock {
         (self.heard, self.doubt) = (0.0, 0.0);
     }
 
-    /// Adds to `out` one sample for each sample of `input`, in order. They may come up to `delay` samples late.
+    /// Adds to `out` one sample for each sample of `input`, in order. They may come up to `delay` samples late. The input
+    /// must be shorter than the 10 s that are remembered.
     /// `loudness` is the mean square of everything playing, before the voices were isolated.
     pub fn push(&mut self, input: &[f32], loudness: f32, out: &mut Vec<f32>) -> Result<()> {
         self.unanswered.extend(input);
@@ -321,27 +327,20 @@ impl SpeakerLock {
         self.next = judged.end.max(self.next);
         for at in judged.clone() {
             self.heard += (self.history.power(at) - self.heard) * NOW;
-            let (mut known, mut behind) = (0.0, 0.0);
+            let mut known = 0.0;
             for voice in &mut self.voices {
                 voice.now += (voice.said[at - voice.first] - voice.now) * NOW;
-                *(if voice.behind {
-                    &mut behind
-                } else {
-                    &mut known
-                }) += voice.now;
+                known += voice.now;
             }
             if front == 0.0 || self.heard < audible.max(PAUSE * front) {
                 continue;
             }
             if known < PRESENT * self.heard {
-                let share = (self.heard / front).powi(QUIETER);
-                self.doubt = (self.doubt + DOUBT * share).min(1.0);
-                // Someone in the background who takes a turn is let through like a stranger, but is no news.
-                if behind < PRESENT * self.heard {
-                    self.stranger.extend(self.history.frame(at));
-                    let excess = self.stranger.len().saturating_sub(2 * SAMPLE);
-                    self.stranger.drain(..excess);
-                }
+                let doubt = DOUBT * (self.heard / front).powi(QUIETER);
+                self.doubt = (self.doubt + doubt.max(OPEN / TURN as f32)).min(1.0);
+                self.stranger.extend(self.history.frame(at));
+                let excess = self.stranger.len().saturating_sub(2 * SAMPLE);
+                self.stranger.drain(..excess);
                 continue;
             }
             self.doubt *= TRUST;
@@ -379,11 +378,9 @@ impl SpeakerLock {
                 return;
             }
             let quieter = self.voices[other].level < 0.7 * self.voices[front].level;
-            if quieter && together.changes >= CHANGES {
-                self.voices[other].behind = true;
-            } else if !quieter || together.alone {
-                self.voices[other].behind = false;
-            }
+            let voice = &mut self.voices[other];
+            let fills = voice.behind || together.pauses >= PAUSES;
+            voice.behind = quieter && fills && together.turn < TURN;
         }
     }
 
@@ -393,10 +390,12 @@ impl SpeakerLock {
         let start = front.first.max(other.first).max(self.history.dropped);
         let end = front.end().min(other.end()).min(self.history.end());
         let pause = PAUSE * front.level.min(other.level);
-        // Energy of both while the front one does most of the talking, and the length of that.
-        let (mut own, mut others, mut frames) = (0.0, 0.0, 0);
-        // Who is talking, for how many frames now, and who was before that.
-        let (mut talking, mut run, mut before, mut changes) = (None, 0, None, 0);
+        // Energy of everyone while the one in front does most of the talking, of the two together, and the length of that.
+        let (mut all, mut both, mut frames) = (0.0, 0.0, 0);
+        // Who is talking, for how many frames in a row. From 30 ms on it counts, and `turn` is where that person began.
+        let (mut talking, mut run) = (None, 0);
+        let (mut turn, mut last): (Option<(bool, usize)>, usize) = (None, start);
+        let mut pauses = 0;
         for at in start..end {
             let (one, two) = (front.said[at - front.first], other.said[at - other.first]);
             let most = 0.5 * self.history.power(at);
@@ -404,23 +403,39 @@ impl SpeakerLock {
                 continue;
             }
             if one >= most {
-                own += one;
-                others += two;
+                all += self.history.power(at);
+                both += one + two;
                 frames += 1;
             }
-            let now = Some(one >= most);
-            run = if now == talking { run + 1 } else { 1 };
-            talking = now;
-            // Shorter than 30 ms is not talking.
-            if run == 3 && before != now {
-                changes += usize::from(before.is_some());
-                before = now;
+            let in_front = one >= most;
+            run = if talking == Some(in_front) {
+                run + 1
+            } else {
+                1
+            };
+            talking = Some(in_front);
+            if run < 3 {
+                continue;
             }
+            match turn {
+                Some((who, _)) if who == in_front => {}
+                Some((false, began)) => {
+                    // The one in front is back. If they were there before as well, that was a pause of theirs.
+                    pauses += usize::from(began > start && last - began < PAUSE_LENGTH);
+                    turn = Some((in_front, at));
+                }
+                _ => turn = Some((in_front, if turn.is_some() { at } else { start })),
+            }
+            last = at;
         }
         Together {
-            same: frames >= 150 && others > 0.6 * own,
-            alone: frames == 0,
-            changes,
+            // Then both models keep all of what is said. Of two people who talk at once, each keeps one.
+            same: frames >= 150 && both > 1.5 * all,
+            pauses,
+            turn: match turn {
+                Some((false, began)) => last - began,
+                _ => 0,
+            },
         }
     }
 
@@ -479,12 +494,11 @@ impl SpeakerLock {
 
     /// When it knows one voice too many, whoever is background leaves, or else whoever has been quiet the longest.
     fn make_room(&mut self) {
-        if self.voices.iter().filter(|voice| !voice.gone).count() > VOICES {
-            let (_newest, others) = self.voices.split_last_mut().expect("there are several");
-            let leaves = others.iter_mut().filter(|voice| !voice.gone);
-            if let Some(voice) = leaves.min_by_key(|voice| (!voice.behind, voice.last)) {
-                voice.gone = true;
-            }
+        let present = self.voices.iter_mut().filter(|voice| !voice.gone);
+        let mut present: Vec<_> = present.collect();
+        if present.len() > VOICES {
+            present.sort_by_key(|voice| (!voice.behind, voice.last));
+            present[0].gone = true;
         }
     }
 

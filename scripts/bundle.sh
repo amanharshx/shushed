@@ -12,7 +12,7 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/models"
 cp target/release/vaccuum-bg "$app/Contents/MacOS/"
 cp models/* "$app/Contents/Resources/models/"
 cp scripts/Info.plist "$app/Contents/Info.plist"
-cp assets/compiled/Assets.car assets/compiled/AppIcon.icns "$app/Contents/Resources/"
+cp assets/compiled/Assets.car assets/compiled/AppIcon.icns assets/Credits.rtf "$app/Contents/Resources/"
 
 # macOS ties the permission to the signature. With a real identity it survives rebuilds. An ad-hoc signature changes
 # every time, and macOS then has to be told again.

@@ -85,9 +85,9 @@ pub struct Shared {
     /// The speaker model has stopped, so every voice plays from now on.
     pub broken: AtomicBool,
     stop: AtomicBool,
-    /// Filters, but plays nothing.
-    pub silent: AtomicBool,
-    /// Samples of digital silence in a row, up to now.
+    /// Whether the listener hears this filter. It starts without.
+    pub audible: AtomicBool,
+    /// Samples of digital silence in a row, up to now. Starts again when the callback has been paused.
     silence: AtomicU64,
     /// Recent loudness of everything that is playing, as the bits of an f32: mean square of the samples.
     loudness: AtomicU32,
@@ -107,8 +107,6 @@ pub struct Pipeline {
     scratch: Vec<f32>,
     speaker: Option<SpeakerThread>,
     rate: usize,
-    /// Samples of digital silence in a row.
-    silent: usize,
     /// Mean square of the sound over the last 0.1 s.
     power: f32,
     /// Everything that played, held back until its voice is ready, so that the two can be mixed and compared.
@@ -156,7 +154,6 @@ impl Pipeline {
             scratch: vec![0.0; Isolator::MAX_FRAMES],
             speaker,
             rate,
-            silent: 0,
             power: 0.0,
             original: {
                 let mut line = VecDeque::with_capacity(delay + 1);
@@ -174,14 +171,14 @@ impl Pipeline {
 
     pub fn process(&mut self, sound: &mut [f32]) {
         for block in sound.chunks_mut(Isolator::MAX_FRAMES) {
-            let was_silent = self.silent;
-            self.silent = if block.iter().all(|s| *s == 0.0) {
+            let was_silent = self.shared.silence.load(Relaxed) as usize;
+            let silent = if block.iter().all(|s| *s == 0.0) {
                 was_silent + block.len()
             } else {
                 0
             };
-            self.shared.silence.store(self.silent as u64, Relaxed);
-            if self.silent >= self.rate {
+            self.shared.silence.store(silent as u64, Relaxed);
+            if silent >= self.rate {
                 // Nothing is playing. Everything still in the models has come out by now, so they can rest.
                 if was_silent < self.rate {
                     // The next video may have another speaker, and another volume.
@@ -390,7 +387,8 @@ pub struct Engine {
 }
 
 impl Engine {
-    /// With a speaker model it plays only the main speaker, without one every voice.
+    /// With a speaker model it plays only the main speaker, without one every voice. Nothing is heard until
+    /// `Shared::audible` is set.
     pub fn start(model: Option<Model>, source: Source, block: f64) -> Result<Self, AnyError> {
         let output = hal::default_output()?;
         let rate = hal::sample_rate(output)?;
@@ -411,7 +409,7 @@ impl Engine {
             let voice = &mut voice[..frames];
             voice.copy_from_slice(&heard[..frames]);
             pipeline.process(voice);
-            let wanted = f32::from(!stats.silent.load(Relaxed));
+            let wanted = f32::from(stats.audible.load(Relaxed));
             for sample in voice.iter_mut() {
                 volume += (wanted - volume).clamp(-step, step);
                 *sample *= volume;
@@ -440,16 +438,14 @@ impl Engine {
 
     /// Fades this filter in and `old` out once this one is ready. Nothing the apps play gets past the two.
     pub fn take_over_from(&self, old: Engine) {
-        // Whatever it played before this line was the silence that it starts with.
-        self.shared.silent.store(true, Relaxed);
         thread::sleep(WARM_UP);
-        self.shared.silent.store(false, Relaxed);
+        self.shared.audible.store(true, Relaxed);
         old.fade_out();
     }
 
     /// Ends without a click.
     pub fn fade_out(self) {
-        self.shared.silent.store(true, Relaxed);
+        self.shared.audible.store(false, Relaxed);
         thread::sleep(FADE + Duration::from_millis(10));
     }
 

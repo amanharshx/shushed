@@ -121,6 +121,7 @@ define_class!(
         #[unsafe(method(chooseSpeakerAgain:))]
         fn choose_speaker_again(&self, _sender: &AnyObject) {
             self.ivars().controller.choose_speaker_again();
+            self.ivars().followed.set(false);
             self.refresh();
         }
 

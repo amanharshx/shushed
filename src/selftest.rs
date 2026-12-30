@@ -101,6 +101,7 @@ pub fn run(
         engine.block as f64 / rate * 1e3
     );
     let shared = engine.shared.clone();
+    shared.audible.store(true, Relaxed);
     let mut late = 0;
     while started.elapsed().as_secs_f64() < seconds + 0.5 {
         sleep(Duration::from_millis(100));
