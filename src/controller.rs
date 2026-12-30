@@ -1,11 +1,11 @@
 //! Starts, stops and restarts the engine on a thread of its own, so that the window never waits for Core Audio.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::Relaxed};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::apps;
 use crate::engine::{self, AnyError, Engine, Mode, Shared};
@@ -40,6 +40,8 @@ pub struct Controller {
     status: Arc<Mutex<Status>>,
     /// See `Shared::set_background`. Kept here for the engines still to come.
     background: Arc<AtomicU32>,
+    /// How often a mode was chosen. A start gives way as soon as another one is.
+    choices: Arc<AtomicUsize>,
 }
 
 impl Controller {
@@ -49,6 +51,7 @@ impl Controller {
             commands,
             status: Arc::new(Mutex::new(Status::Off)),
             background: Arc::default(),
+            choices: Arc::default(),
         };
         let worker = this.clone();
         thread::Builder::new()
@@ -58,6 +61,7 @@ impl Controller {
     }
 
     pub fn set(&self, mode: Option<Mode>) {
+        self.choices.fetch_add(1, Relaxed);
         let _ = self.commands.send(Command::Set(mode));
     }
 
@@ -136,6 +140,7 @@ impl Controller {
                 self.report(Status::Asking);
                 permission::request();
             }
+            let choice = self.choices.load(Relaxed);
             // Of several clicks, or clicks made while macOS was asking, only the last counts.
             queue
                 .try_iter()
@@ -180,41 +185,57 @@ impl Controller {
             if running.is_none() {
                 self.report(Status::Starting);
             }
-            match self.start_engine(mode, models, &left_alone, &mut running) {
-                Ok(shared) => {
+            match self.start_engine(mode, models, &left_alone, &mut running, choice) {
+                Ok(None) => {} // The next choice is waiting in the queue.
+                Ok(Some(shared)) => {
                     self.report(Status::On(shared.clone()));
                     // Last, because it may have been changed until now.
                     shared.set_background(self.background());
                 }
                 Err(error) => {
-                    running = None;
+                    if let Some(now) = running.take() {
+                        now.engine.fade_out();
+                    }
                     self.report(Status::Failed(error.to_string()));
                 }
             }
         }
     }
 
-    /// Replaces the engine in `running`, if any, without letting raw sound through.
+    /// Replaces the engine in `running`, if any, without letting raw sound through. Gives up, with `None`, when another
+    /// mode is chosen after `choice`.
     fn start_engine(
         &self,
         mode: Mode,
         models: &Path,
         left_alone: &[String],
         running: &mut Option<Running>,
-    ) -> Result<Arc<Shared>, AnyError> {
+        choice: usize,
+    ) -> Result<Option<Arc<Shared>>, AnyError> {
         let takes_over = |running: &Option<Running>| {
             let now = running.as_ref();
             now.is_some_and(|now| now.engine.is_on_current_output())
         };
         if mode == Mode::MainSpeaker && !takes_over(running) {
             // Loading the model takes half a second. Until then every voice plays, as it does while nobody is known.
-            let shared = self.start_engine(Mode::EveryVoice, models, left_alone, running)?;
-            self.report(Status::On(shared));
+            let voices = Mode::EveryVoice;
+            match self.start_engine(voices, models, left_alone, running, choice)? {
+                Some(shared) => self.report(Status::On(shared)),
+                None => return Ok(None),
+            }
         }
-        let model = match mode {
-            Mode::EveryVoice => None,
-            Mode::MainSpeaker => Some(Model::load(models)?),
-        };
+        let still_wanted = || self.choices.load(Relaxed) == choice;
+        let mut model = None;
+        if mode == Mode::MainSpeaker {
+            let models = models.to_owned();
+            let loading = thread::spawn(move || Model::load(&models));
+            wait(Duration::MAX, || still_wanted() && !loading.is_finished());
+            if !still_wanted() {
+                return Ok(None);
+            }
+            let loaded = loading.join().map_err(|_| "the speaker model crashed")?;
+            model = Some(loaded?);
+        }
         let left_out = processes_of(left_alone)?;
         let engine = Engine::start(model, Source::EverythingExcept(&left_out), engine::BLOCK)?;
         engine.shared.set_background(self.background());
@@ -224,11 +245,15 @@ impl Controller {
             let _ = self.commands.send(Command::OutputChanged);
         }
         if takes_over(running) {
-            engine.warm_up();
+            wait(engine::WARM_UP, still_wanted);
+            if !still_wanted() {
+                return Ok(None);
+            }
         }
         engine.shared.audible.store(true, Relaxed);
-        // The old engine holds the apps back until the new one does.
-        engine.wait_for_first_callback();
+        // The old engine holds the apps back until the new one does. While nothing plays that takes until the next sound.
+        let holds = || engine.shared.cycles.load(Relaxed) > 0;
+        wait(Duration::from_millis(100), || !holds());
         if let Some(old) = running.take() {
             old.engine.fade_out();
         }
@@ -239,7 +264,7 @@ impl Controller {
             left_out,
             _rate: rate,
         });
-        Ok(shared)
+        Ok(Some(shared))
     }
 
     fn sends(&self, command: fn() -> Command) -> impl Fn() + Send + Sync + 'static {
@@ -247,6 +272,14 @@ impl Controller {
         move || {
             let _ = commands.send(command());
         }
+    }
+}
+
+/// Waits while `more` holds, but no longer than `most`.
+fn wait(most: Duration, more: impl Fn() -> bool) {
+    let started = Instant::now();
+    while more() && started.elapsed() < most {
+        thread::sleep(Duration::from_millis(5));
     }
 }
 

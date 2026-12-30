@@ -381,7 +381,7 @@ pub const BLOCK: f64 = 128.0 / 48_000.0;
 const MODEL_TIME: f64 = 0.010;
 
 /// Sound a new filter has to hear before it is as good as one that has been running.
-const WARM_UP: Duration = Duration::from_millis(500);
+pub const WARM_UP: Duration = Duration::from_millis(500);
 /// How long a filter takes to fade in or out.
 const FADE: Duration = Duration::from_millis(20);
 
@@ -442,19 +442,6 @@ impl Engine {
             block,
             shared,
         })
-    }
-
-    /// Listens until it is ready to take over from another filter.
-    pub fn warm_up(&self) {
-        thread::sleep(WARM_UP);
-    }
-
-    /// Waits until it holds the apps back, for a tenth of a second at most. While nothing plays there is no callback.
-    pub fn wait_for_first_callback(&self) {
-        let started = Instant::now();
-        while self.shared.cycles.load(Relaxed) == 0 && started.elapsed().as_millis() < 100 {
-            thread::sleep(Duration::from_millis(5));
-        }
     }
 
     /// Ends without a click.

@@ -56,7 +56,7 @@ For the first 3 to 6 seconds of talking you hear everyone. After that, only the 
 
 - Someone new who is as loud as the main speaker is heard within a second. A quieter voice has to talk alone for up to 5 seconds first.
 - A quieter voice that fills the main speaker's short pauses counts as background and is not played.
-- After a pause you hear everyone until someone the app knows has talked for about a second. In a new video that takes the first few seconds again. **Choose Speaker Again** forgets everyone.
+- After a pause you hear everyone until someone the app knows has talked for almost a second. In a new video that takes the first few seconds again. **Choose Speaker Again** forgets everyone.
 
 ## How well it works
 

@@ -296,6 +296,14 @@ impl SpeakerLock {
     /// After a pause anyone may talk, for example in another video. So everyone is heard until a known voice has talked for
     /// two thirds of a second.
     pub fn expect_anyone(&mut self) {
+        let known = self.voices.iter().any(|voice| !voice.gone);
+        if !known {
+            return self.forget();
+        }
+        // Whoever is being learned belongs to what was heard before.
+        if let Some(meeting) = &mut self.meeting {
+            meeting.stale = true;
+        }
         self.doubt = 0.7;
         self.stranger.clear();
         self.heard = 0.0;
@@ -331,6 +339,11 @@ impl SpeakerLock {
         let end = answered.map_or(self.history.end(), |end| end.min(self.history.end()));
         let present = self.voices.iter().filter(|voice| !voice.gone);
         let front = present.map(|voice| voice.level).fold(0.0, f32::max);
+        // Someone may have turned the volume down since the people in front last talked.
+        let front = match self.history.loudest() {
+            Some((_, energy)) => front.min(energy / (SAMPLE / FRAME) as f32),
+            None => front,
+        };
         let judged = self.next.max(self.history.dropped)..end;
         self.next = judged.end.max(self.next);
         for at in judged.clone() {
@@ -452,10 +465,11 @@ impl SpeakerLock {
                 }
                 self.stranger.split_off(self.stranger.len() - SAMPLE)
             } else {
-                if !self.history.has_voice(audible) {
-                    return Ok(());
+                let sample = self.history.sample();
+                match sample.filter(|_| self.history.has_voice(audible)) {
+                    Some(sample) => sample.to_vec(),
+                    None => return Ok(()),
                 }
-                self.history.loudest().to_vec()
             };
             let meeting = Meeting {
                 since: Arc::default(),
@@ -588,18 +602,24 @@ impl History {
         frames.count() >= SAMPLE / FRAME
     }
 
-    /// The loudest 3 s. There must be at least 3 s of sound.
-    fn loudest(&self) -> &[f32] {
+    /// Where the loudest 3 s start, in frames, and their energy. `None` before there are that many.
+    fn loudest(&self) -> Option<(usize, f32)> {
         const LENGTH: usize = SAMPLE / FRAME;
-        let mut energy: f32 = self.energies[..LENGTH].iter().sum();
-        let mut best = (energy, 0);
+        let mut energy: f32 = self.energies.get(..LENGTH)?.iter().sum();
+        let mut best = (0, energy);
         for start in 1..=self.energies.len() - LENGTH {
             energy += self.energies[start + LENGTH - 1] - self.energies[start - 1];
-            if energy > best.0 {
-                best = (energy, start);
+            if energy > best.1 {
+                best = (start, energy);
             }
         }
-        &self.sound[best.1 * FRAME..][..SAMPLE]
+        Some(best)
+    }
+
+    /// The loudest 3 s of sound.
+    fn sample(&self) -> Option<&[f32]> {
+        let (start, _) = self.loudest()?;
+        Some(&self.sound[start * FRAME..][..SAMPLE])
     }
 }
 
@@ -634,7 +654,8 @@ mod tests {
         history.add(&loud);
         history.add(&vec![0.0; RATE]);
         assert!(history.has_voice(audible));
-        assert_eq!(history.loudest(), loud, "should be exactly the loud part");
+        let sample = history.sample().unwrap();
+        assert_eq!(sample, loud, "should be exactly the loud part");
     }
 
     #[test]
@@ -788,6 +809,40 @@ mod tests {
                 assert!(share > 0.8, "{share} is left of {span:?}, known: {known}");
             }
         }
+    }
+
+    /// The listener turns the volume far down. Later someone new talks.
+    #[test]
+    fn a_new_speaker_is_heard_after_the_volume_was_turned_down() {
+        let second = 48_000;
+        let sound = [
+            &reading("Daniel", 8, 0.1)[..],
+            &reading("Daniel", 12, 0.008),
+            &reading("Karen", 8, 0.008),
+        ]
+        .concat();
+        let heard = listen(SpeakerLock::patient(model(), second), &sound);
+        for span in [9..20, 22..27] {
+            let share = kept(&heard, &sound, span.clone());
+            assert!(share > 0.8, "{share} is left of {span:?}");
+        }
+    }
+
+    /// A video is stopped before anyone is known, and the speaker of the next one is quieter.
+    #[test]
+    fn sound_from_before_a_pause_does_not_decide_who_is_followed_after_it() {
+        let second = 48_000;
+        let sound = [&reading("Daniel", 2, 0.1)[..], &reading("Karen", 8, 0.03)].concat();
+        let mut lock = SpeakerLock::patient(model(), second);
+        let mut heard = Vec::new();
+        for (at, block) in sound.chunks(512).enumerate() {
+            if at == 2 * second / 512 {
+                lock.expect_anyone();
+            }
+            lock.push(block, 0.001, &mut heard).unwrap();
+        }
+        let share = kept(&heard, &sound, 3..9);
+        assert!(share > 0.8, "{share} is left of the next speaker");
     }
 
     /// Someone who says "mm" while listening is not background, and is heard when it is their turn.
