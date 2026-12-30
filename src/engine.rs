@@ -439,11 +439,17 @@ impl Engine {
         })
     }
 
-    /// Fades this filter in and `old` out once this one is ready. Nothing the apps play gets past the two.
-    pub fn take_over_from(&self, old: Engine) {
+    /// Listens until it is ready to take over from another filter.
+    pub fn warm_up(&self) {
         thread::sleep(WARM_UP);
-        self.shared.audible.store(true, Relaxed);
-        old.fade_out();
+    }
+
+    /// Waits until it holds the apps back, for a tenth of a second at most. While nothing plays there is no callback.
+    pub fn wait_for_first_callback(&self) {
+        let started = Instant::now();
+        while self.shared.cycles.load(Relaxed) == 0 && started.elapsed().as_millis() < 100 {
+            thread::sleep(Duration::from_millis(5));
+        }
     }
 
     /// Ends without a click.

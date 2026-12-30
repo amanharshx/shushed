@@ -202,6 +202,15 @@ impl Controller {
         left_alone: &[String],
         running: &mut Option<Running>,
     ) -> Result<Arc<Shared>, AnyError> {
+        let takes_over = |running: &Option<Running>| {
+            let now = running.as_ref();
+            now.is_some_and(|now| now.engine.is_on_current_output())
+        };
+        if mode == Mode::MainSpeaker && !takes_over(running) {
+            // Loading the model takes half a second. Until then every voice plays, as it does while nobody is known.
+            let shared = self.start_engine(Mode::EveryVoice, models, left_alone, running)?;
+            self.report(Status::On(shared));
+        }
         let model = match mode {
             Mode::EveryVoice => None,
             Mode::MainSpeaker => Some(Model::load(models)?),
@@ -214,12 +223,15 @@ impl Controller {
             // It changed while we were starting, perhaps before anyone was watching.
             let _ = self.commands.send(Command::OutputChanged);
         }
-        if let Some(old) = running.take()
-            && old.engine.is_on_current_output()
-        {
-            engine.take_over_from(old.engine);
+        if takes_over(running) {
+            engine.warm_up();
         }
         engine.shared.audible.store(true, Relaxed);
+        // The old engine holds the apps back until the new one does.
+        engine.wait_for_first_callback();
+        if let Some(old) = running.take() {
+            old.engine.fade_out();
+        }
         let shared = engine.shared.clone();
         *running = Some(Running {
             engine,
