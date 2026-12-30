@@ -82,7 +82,7 @@ Conversations are harder, because a mode that follows people can lose some of wh
 
 This is what macOS counts for the app itself, over 6 seconds and without the window, which adds about 20 MB.
 
-**Not tested yet:** Bluetooth headphones, plugging headphones in or out while it runs, sleep and wake, and any Mac other than the M4 MacBook Air.
+**Not tested yet:** Bluetooth headphones, plugging headphones in or out while it runs, sleep and wake, and live sound on any Mac other than an M4 MacBook Air with macOS 27. The tests also pass on macOS 15.
 
 ## How it works
 

@@ -90,10 +90,11 @@ mod tests {
 
     #[test]
     fn every_choice_survives_a_restart() {
-        let name = NSString::from_str("dev.vaccuum-bg.test");
+        // Given a path, macOS keeps the settings there and not among the user's own.
+        let file = std::env::temp_dir().join(format!("vaccuum-bg-test-{}", std::process::id()));
+        let name = NSString::from_str(file.to_str().unwrap());
         let store =
             NSUserDefaults::initWithSuiteName(NSUserDefaults::alloc(), Some(&name)).unwrap();
-        store.removePersistentDomainForName(&name);
         let first = Settings::load_from(&store);
         assert_eq!(
             (first.mode, first.background),
@@ -116,5 +117,6 @@ mod tests {
         off.save_to(&store);
         assert_eq!(Settings::load_from(&store), off);
         store.removePersistentDomainForName(&name);
+        let _ = std::fs::remove_file(file.with_extension("plist"));
     }
 }
