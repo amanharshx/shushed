@@ -26,8 +26,9 @@ enum Command {
 #[derive(Clone)]
 pub enum Status {
     Off,
-    /// Loading, or waiting for the user to answer macOS's permission prompt.
     Starting,
+    /// Waiting for the user to answer macOS's permission prompt.
+    Asking,
     On(Arc<Shared>),
     NotAllowed,
     Failed(String),
@@ -132,7 +133,7 @@ impl Controller {
                 Ok(command) => apply(command, &mut wanted),
             }
             if wanted.is_some() && permission::check() == Permission::Unknown {
-                self.report(Status::Starting);
+                self.report(Status::Asking);
                 permission::request();
             }
             // Of several clicks, or clicks made while macOS was asking, only the last counts.
@@ -246,11 +247,13 @@ struct Running {
 
 /// The processes that keep their own sound: those of `apps`, and this one. Without it the filter would hear itself.
 fn processes_of(apps: &[String]) -> hal::Result<Vec<hal::AudioObject>> {
-    let chosen = apps::list()?
-        .into_iter()
-        .filter(|app| apps.contains(&app.id));
-    let mut processes: Vec<_> = chosen.flat_map(|app| app.processes).collect();
-    processes.push(hal::process(std::process::id() as i32)?);
+    let mut processes = vec![hal::process(std::process::id() as i32)?];
+    if !apps.is_empty() {
+        let chosen = apps::list()?
+            .into_iter()
+            .filter(|app| apps.contains(&app.id));
+        processes.extend(chosen.flat_map(|app| app.processes));
+    }
     processes.sort_unstable();
     Ok(processes)
 }

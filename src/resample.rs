@@ -123,4 +123,20 @@ mod tests {
             assert!(worst < 0.002, "{rate}: off by {worst}");
         }
     }
+
+    #[test]
+    fn the_result_does_not_depend_on_how_the_sound_is_split() {
+        let sound = tone(44_100, 0.2);
+        let split_by = |size: usize| {
+            let (mut resampler, mut out) = (Resampler::new(44_100, LOW), Vec::new());
+            for block in sound.chunks(size) {
+                resampler.push(block, &mut out);
+            }
+            out
+        };
+        let whole = split_by(sound.len());
+        for size in [1, 7, 128, 441] {
+            assert_eq!(split_by(size), whole, "blocks of {size}");
+        }
+    }
 }

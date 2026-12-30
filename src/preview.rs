@@ -80,6 +80,7 @@ pub fn run(clip: &Path, folder: &Path) -> Result<(), AnyError> {
             still(Phase::NotAllowed, Some(Mode::EveryVoice)),
         ),
         ("7-ready", still(Phase::Ready, Some(Mode::EveryVoice))),
+        ("9-asking", still(Phase::Asking, Some(Mode::EveryVoice))),
         (
             "8-failed",
             still(

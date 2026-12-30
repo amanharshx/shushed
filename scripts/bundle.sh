@@ -3,14 +3,25 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-shasum -a 256 -c --status scripts/models.sha256 2>/dev/null || ./scripts/fetch-models.sh
+if ! command -v cargo >/dev/null; then
+  echo "Rust is missing. Install it from https://rustup.rs and run this again."
+  exit 1
+fi
+if pgrep -f "$PWD/target/Vaccuum BG.app/Contents/MacOS/" >/dev/null; then
+  echo "Vaccuum BG is running. Quit it first, from its menu bar item, and run this again."
+  exit 1
+fi
+if ! shasum -a 256 -c --status scripts/models.sha256 2>/dev/null; then
+  echo "Downloading the speaker model (32 MB)."
+  ./scripts/fetch-models.sh
+fi
 cargo build --release
 
 app="target/Vaccuum BG.app"
 rm -rf "target/Vaccuum BG.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/models"
 cp target/release/vaccuum-bg "$app/Contents/MacOS/"
-cp models/* "$app/Contents/Resources/models/"
+cp models/{enroll.onnx,chunk_int8.onnx,LICENSE,NOTICE} "$app/Contents/Resources/models/"
 cp scripts/Info.plist "$app/Contents/Info.plist"
 cp assets/compiled/Assets.car assets/compiled/AppIcon.icns assets/Credits.rtf "$app/Contents/Resources/"
 

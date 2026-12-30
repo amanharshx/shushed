@@ -8,7 +8,7 @@ use std::sync::Arc;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
-use objc2_app_kit::{NSBezierPath, NSColor, NSLineCapStyle, NSView, NSWorkspace};
+use objc2_app_kit::{NSBezierPath, NSColor, NSLineCapStyle, NSView};
 use objc2_foundation::{NSPoint, NSRect, NSRunLoop, NSRunLoopCommonModes, NSSize};
 use objc2_quartz_core::CADisplayLink;
 
@@ -38,8 +38,6 @@ pub struct Picture {
     last_frame: Cell<f64>,
     /// The loudest sound of late, in dBFS. It fills the picture, however low an app's volume is set.
     loudest: Cell<f64>,
-    /// Whether the filter is on. Off, the picture is a still row of dots.
-    on: Cell<bool>,
     /// For people who find a moving picture distracting: only the row of dots.
     still: Cell<bool>,
     /// Shows the app's symbol instead of sound, before the app has been set up.
@@ -62,8 +60,13 @@ define_class!(
 
         #[unsafe(method(frame:))]
         fn frame_due(&self, link: &CADisplayLink) {
+            let picture = self.ivars();
+            let before = picture.now.get();
             self.advance(link.timestamp());
-            self.setNeedsDisplay(true);
+            // It stands still while the filter is off and when nothing has played for a while.
+            if !picture.still.get() && (picture.now.get() - before).abs() > 0.01 {
+                self.setNeedsDisplay(true);
+            }
         }
     }
 );
@@ -91,7 +94,6 @@ impl Scope {
         picture.dropped.set(0);
         picture.seen.set(0);
         picture.now.set(0.0);
-        picture.on.set(source.is_some());
         self.setNeedsDisplay(true);
     }
 
@@ -118,15 +120,8 @@ impl Scope {
         }
         if link.is_none() {
             let target: &AnyObject = self;
-            // SAFETY: `frame:` takes the link as its only argument. Without motion, a few frames a second are enough.
+            // SAFETY: `frame:` takes the link as its only argument.
             let new = unsafe { self.displayLinkWithTarget_selector(target, sel!(frame:)) };
-            if NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion() {
-                new.setPreferredFrameRateRange(objc2_quartz_core::CAFrameRateRange {
-                    minimum: 2.0,
-                    maximum: 4.0,
-                    preferred: 4.0,
-                });
-            }
             // SAFETY: the run loop of the main thread, which this is.
             unsafe { new.addToRunLoop_forMode(&NSRunLoop::currentRunLoop(), NSRunLoopCommonModes) };
             *link = Some(new);
@@ -159,8 +154,7 @@ impl Scope {
             levels.drain(..excess);
             picture.dropped.set(picture.seen.get() - levels.len());
         }
-        // With reduced motion there can be half a second between two frames.
-        let passed = (time - picture.last_frame.replace(time)).clamp(0.0, 0.5);
+        let passed = (time - picture.last_frame.replace(time)).clamp(0.0, 0.1);
         let peak = picture
             .levels
             .borrow()
@@ -257,7 +251,7 @@ impl Scope {
         }
         theme::quiet().setFill();
         everything.fill();
-        if self.ivars().on.get() {
+        if self.ivars().source.borrow().is_some() {
             let dot = NSBezierPath::new();
             add_bar(&dot, middle.x, middle.y, WIDTH, WIDTH);
             NSColor::setFill(&theme::voice());

@@ -1,6 +1,7 @@
 //! What the user chose, kept between launches.
 
 use objc2::runtime::AnyObject;
+use objc2_app_kit::NSWorkspace;
 use objc2_foundation::{NSArray, NSNumber, NSString, NSUserDefaults};
 
 use crate::engine::Mode;
@@ -27,7 +28,14 @@ pub struct Settings {
 
 impl Settings {
     pub fn load() -> Self {
-        let store = NSUserDefaults::standardUserDefaults();
+        Self::load_from(&NSUserDefaults::standardUserDefaults())
+    }
+
+    pub fn save(&self) {
+        self.save_to(&NSUserDefaults::standardUserDefaults());
+    }
+
+    fn load_from(store: &NSUserDefaults) -> Self {
         let number = |key: &str| {
             let value = store.objectForKey(&NSString::from_str(key))?;
             value.downcast::<NSNumber>().ok()
@@ -44,12 +52,15 @@ impl Settings {
                     ids.iter().map(|id| id.to_string()).collect()
                 }),
             shortcut: number("shortcut").is_none_or(|n| n.as_bool()),
-            picture: number("picture").is_none_or(|n| n.as_bool()),
+            // Until the user decides, macOS's own setting does.
+            picture: number("picture").map_or_else(
+                || !NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion(),
+                |n| n.as_bool(),
+            ),
         }
     }
 
-    pub fn save(&self) {
-        let store = NSUserDefaults::standardUserDefaults();
+    fn save_to(&self, store: &NSUserDefaults) {
         let put = |key: &str, value: &AnyObject| {
             // SAFETY: numbers, and an array of strings, are property list values.
             unsafe { store.setObject_forKey(Some(value), &NSString::from_str(key)) };
@@ -68,5 +79,42 @@ impl Settings {
         put("leftAlone", &NSArray::from_retained_slice(&ids));
         put("shortcut", &NSNumber::new_bool(self.shortcut));
         put("picture", &NSNumber::new_bool(self.picture));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use objc2::AnyThread;
+
+    use super::*;
+
+    #[test]
+    fn every_choice_survives_a_restart() {
+        let name = NSString::from_str("dev.vaccuum-bg.test");
+        let store =
+            NSUserDefaults::initWithSuiteName(NSUserDefaults::alloc(), Some(&name)).unwrap();
+        store.removePersistentDomainForName(&name);
+        let first = Settings::load_from(&store);
+        assert_eq!(
+            (first.mode, first.background),
+            (Some(Mode::EveryVoice), 0.0)
+        );
+        assert!(first.shortcut && first.left_alone.is_empty());
+        let chosen = Settings {
+            mode: Some(Mode::MainSpeaker),
+            background: 0.3,
+            left_alone: vec!["com.example.music".into()],
+            shortcut: false,
+            picture: !first.picture,
+        };
+        chosen.save_to(&store);
+        assert_eq!(Settings::load_from(&store), chosen);
+        let off = Settings {
+            mode: None,
+            ..chosen
+        };
+        off.save_to(&store);
+        assert_eq!(Settings::load_from(&store), off);
+        store.removePersistentDomainForName(&name);
     }
 }

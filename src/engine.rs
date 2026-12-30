@@ -1,6 +1,7 @@
 //! The live path: what apps are playing, the voice in it, the speakers. All in one audio callback.
 
 use std::collections::VecDeque;
+use std::ffi::c_void;
 use std::sync::Arc;
 use std::sync::atomic::{
     AtomicBool, AtomicU32, AtomicU64, AtomicUsize,
@@ -350,7 +351,8 @@ impl Drop for SpeakerThread {
 fn run_like_audio() {
     unsafe extern "C" {
         fn mach_timebase_info(info: *mut [u32; 2]) -> i32;
-        fn mach_thread_self() -> u32;
+        fn pthread_self() -> *mut c_void;
+        fn pthread_mach_thread_np(thread: *mut c_void) -> u32;
         fn thread_policy_set(thread: u32, flavor: u32, policy: *const u32, count: u32) -> i32;
     }
     const TIME_CONSTRAINT: u32 = 2;
@@ -361,7 +363,8 @@ fn run_like_audio() {
         let of = |seconds: f64| (seconds * 1e9 * f64::from(ticks[1]) / f64::from(ticks[0])) as u32;
         // How often, how much work, how soon it must be done, and whether it may be interrupted.
         let policy = [of(0.016), of(0.008), of(MODEL_TIME), 1];
-        thread_policy_set(mach_thread_self(), TIME_CONSTRAINT, policy.as_ptr(), 4);
+        let this = pthread_mach_thread_np(pthread_self());
+        thread_policy_set(this, TIME_CONSTRAINT, policy.as_ptr(), 4);
     }
 }
 
@@ -502,6 +505,47 @@ mod tests {
             .map(|at| (heard[at] - original[at - delay]).abs())
             .fold(0.0, f32::max);
         assert!(worst < 1e-6, "off by {worst}");
+    }
+
+    #[test]
+    fn leaving_more_of_the_background_in_does_not_click() {
+        let shared = Arc::new(Shared::default());
+        let mut pipeline = Pipeline::new(48_000.0, 128, None, shared.clone()).unwrap();
+        let original = chord(48_000);
+        let mut heard = original.clone();
+        for (at, block) in heard.chunks_mut(128).enumerate() {
+            if at == 200 {
+                shared.set_background(1.0);
+            }
+            pipeline.process(block);
+        }
+        let jump = |sound: &[f32]| {
+            let steps = sound.windows(2).map(|two| (two[1] - two[0]).abs());
+            steps.fold(0.0, f32::max)
+        };
+        let (jumped, natural) = (jump(&heard), jump(&original));
+        assert!(
+            jumped < 1.1 * natural,
+            "jumped by {jumped}, not by {natural}"
+        );
+    }
+
+    #[test]
+    fn a_second_of_silence_makes_room_for_the_next_video() {
+        let shared = Arc::new(Shared::default());
+        let mut pipeline = Pipeline::new(48_000.0, 128, None, shared.clone()).unwrap();
+        let mut play = |mut sound: Vec<f32>| {
+            sound
+                .chunks_mut(128)
+                .for_each(|block| pipeline.process(block))
+        };
+        play(chord(48_000));
+        assert!(shared.loudness() > 0.001);
+        play(vec![0.0; 47_872]);
+        assert!(!shared.forget.load(Relaxed), "a pause is not a new video");
+        play(vec![0.0; 128]);
+        assert!(shared.forget.load(Relaxed), "the old speaker would stay");
+        assert_eq!(shared.loudness(), 0.0);
     }
 
     #[test]

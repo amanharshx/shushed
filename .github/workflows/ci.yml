@@ -1,0 +1,28 @@
+# Every push to main and every pull request: formatted, no clippy warnings, tests pass.
+# The tests run real sound through Apple's voice isolation and the speaker model. They need no audio device.
+name: ci
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", "assets/**"]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
+        with:
+          path: models
+          key: models-${{ hashFiles('scripts/models.sha256', 'scripts/fetch-models.sh') }}
+      - run: shasum -a 256 -c --status scripts/models.sha256 || ./scripts/fetch-models.sh
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets --release -- -D warnings
+      - run: cargo test --locked --release

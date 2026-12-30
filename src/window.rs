@@ -26,6 +26,8 @@ const ROW: f64 = 36.0;
 pub enum Phase {
     /// Before macOS has been asked for permission.
     Welcome,
+    /// macOS is asking whether the app may listen.
+    Asking,
     NotAllowed,
     Off,
     Starting,
@@ -38,6 +40,16 @@ pub enum Phase {
     /// The user is holding the button that brings everything back.
     Comparing,
     Failed(String),
+}
+
+impl Phase {
+    /// Whether apps are heard through the filter.
+    pub fn plays(&self) -> bool {
+        matches!(
+            self,
+            Self::Voices | Self::Listening | Self::Following | Self::Comparing
+        )
+    }
 }
 
 #[derive(Clone)]
@@ -74,13 +86,17 @@ impl State {
                 "Hear the voice, not the music",
                 "macOS will ask to let Vaccuum BG record system audio.\nNothing is saved, and nothing leaves your Mac.".into(),
             ),
+            Phase::Asking => (
+                "macOS is asking for permission",
+                "Choose Allow, and only voices will play.".into(),
+            ),
             Phase::NotAllowed => (
                 "Vaccuum BG can’t hear your apps",
-                "Turn it on under System Audio Recording Only.\nIt starts by itself after that.".into(),
+                "Allow it in System Settings, under System Audio Recording Only.\nIt starts by itself after that.".into(),
             ),
             Phase::Off => ("Off", "Everything plays as it is.".into()),
             Phase::Starting => ("Starting", "One moment.".into()),
-            Phase::Ready => ("Ready", "Play something. Only the voice will come through.".into()),
+            Phase::Ready => ("Ready", "Play something, and the voice comes through.".into()),
             Phase::Voices => ("Voices only", behind()),
             Phase::Listening => ("Finding the main speaker", "Every voice plays until someone has talked for a few seconds.".into()),
             Phase::Following => ("Main speaker only", behind()),
@@ -88,7 +104,7 @@ impl State {
             Phase::Failed(error) => {
                 let mut error = error.chars();
                 let first = error.next().map_or_else(String::new, |first| first.to_uppercase().collect());
-                ("Stopped", format!("{first}{}.\nYour apps play as they are.", error.as_str()))
+                ("Stopped", format!("Your apps play as they are.\n{first}{}.", error.as_str()))
             }
         };
         (headline.into(), detail)
@@ -99,7 +115,8 @@ impl State {
         match self.phase {
             Phase::Welcome => Some(("Continue", sel!(start:))),
             Phase::NotAllowed => Some(("Open System Settings", sel!(openSettings:))),
-            Phase::Following => Some(("Choose Again", sel!(chooseSpeakerAgain:))),
+            Phase::Off => Some(("Turn On", sel!(start:))),
+            Phase::Following => Some(("Choose Speaker Again", sel!(chooseSpeakerAgain:))),
             Phase::Failed(_) => Some(("Try Again", sel!(start:))),
             _ => None,
         }
@@ -223,10 +240,17 @@ impl Dashboard {
         detail.setMaximumNumberOfLines(2);
         size(&detail, None, Some(34.0));
 
-        let action = button(mtm, "", target, sel!(start:));
+        // SAFETY: every action takes the sender as its only argument.
+        let action = unsafe {
+            let (title, start) = (ns_string!(""), sel!(start:));
+            NSButton::buttonWithTitle_target_action(title, Some(target), Some(start), mtm)
+        };
         let compare = HoldButton::new(mtm, "Hold to Hear the Original", target, sel!(compare:));
         compare.setToolTip(Some(ns_string!(
             "Everything that plays, with the music, for as long as you hold"
+        )));
+        compare.setAccessibilityHelp(Some(ns_string!(
+            "Press to hear everything, and press again to go back"
         )));
         // The space stays when the buttons go, so that nothing jumps.
         let buttons = row(mtm, &[&action, &compare]);
@@ -261,7 +285,7 @@ impl Dashboard {
         for (at, tip) in [
             "Everything plays as it is",
             "Every voice, without music or noise",
-            "The people in front, without singing or voices behind them",
+            "The main speaker and whoever they talk with, without singing or voices in the background",
         ]
         .iter()
         .enumerate()
@@ -415,7 +439,7 @@ impl Dashboard {
         set_text(&self.detail, &detail);
         self.scope.show(state.sound.as_ref());
         let sound = match self.scope.summary() {
-            _ if state.sound.is_none() => "Off",
+            _ if state.mode.is_none() => "Off",
             (false, false) => "Silence",
             (true, false) => "Voice",
             (true, true) => "Voice, with other sound held back",
@@ -429,17 +453,21 @@ impl Dashboard {
 
         let action = state.action();
         self.action.setHidden(action.is_none());
-        let playing = matches!(
-            state.phase,
-            Phase::Voices | Phase::Listening | Phase::Following | Phase::Comparing
-        );
-        self.compare.setHidden(!playing || state.background == 1.0);
+        self.compare
+            .setHidden(!state.phase.plays() || state.background == 1.0);
         self.scope.set_still(!state.picture);
         self.scope.set_welcome(state.phase == Phase::Welcome);
         if let Some((title, selector)) = action {
             self.action.setTitle(&NSString::from_str(title));
             // SAFETY: every action takes the sender as its only argument.
             unsafe { self.action.setAction(Some(selector)) };
+            // Return presses it, unless that would interrupt what is playing.
+            let playing = state.phase.plays();
+            self.action.setKeyEquivalent(if playing {
+                ns_string!("")
+            } else {
+                ns_string!("\r")
+            });
         }
 
         if let Some(at) = MODES.iter().position(|(_, mode)| *mode == state.mode) {
@@ -453,14 +481,14 @@ impl Dashboard {
         }
         self.background.setEnabled(state.mode.is_some());
         let share = (state.background * 100.0).round();
-        set_text(
-            &self.background_value,
-            &match share {
-                0.0 => "Removed".into(),
-                100.0 => "Untouched".into(),
-                share => format!("{share}% left"),
-            },
-        );
+        let share = match share {
+            0.0 => "Removed".into(),
+            100.0 => "Untouched".into(),
+            share => format!("{share}% left"),
+        };
+        set_text(&self.background_value, &share);
+        self.background
+            .setAccessibilityValueDescription(Some(&NSString::from_str(&share)));
         self.login.setState(checked(state.login));
         self.shortcut.setState(checked(state.shortcut));
         self.list(&state.apps);
@@ -563,23 +591,6 @@ pub fn checked(on: bool) -> NSControlStateValue {
 fn set_text(label: &NSTextField, text: &str) {
     if label.stringValue().to_string() != text {
         label.setStringValue(&NSString::from_str(text));
-    }
-}
-
-fn button(
-    mtm: MainThreadMarker,
-    title: &str,
-    target: &AnyObject,
-    action: Sel,
-) -> Retained<NSButton> {
-    // SAFETY: every action takes the sender as its only argument.
-    unsafe {
-        NSButton::buttonWithTitle_target_action(
-            &NSString::from_str(title),
-            Some(target),
-            Some(action),
-            mtm,
-        )
     }
 }
 

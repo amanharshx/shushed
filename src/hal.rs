@@ -106,20 +106,24 @@ pub fn sample_rate(device: AudioObjectID) -> Result<f64> {
     }
 }
 
-pub fn device_uid(device: AudioObjectID) -> Result<Retained<NSString>> {
-    // SAFETY: documented as a CFString the caller releases; CFString and NSString are the same object.
+fn string(call: &'static str, object: AudioObjectID, selector: u32) -> Result<Retained<NSString>> {
+    // SAFETY: only used for properties documented as a CFString the caller releases. CFString and NSString are the same.
     unsafe {
-        let string: *mut NSString = get(
-            "reading the device id",
-            device,
-            kAudioDevicePropertyDeviceUID,
-            kAudioObjectPropertyScopeGlobal,
-        )?;
-        Retained::from_raw(string).ok_or(Error {
-            call: "reading the device id",
-            status: 0,
-        })
+        let string: *mut NSString = get(call, object, selector, kAudioObjectPropertyScopeGlobal)?;
+        Retained::from_raw(string).ok_or(Error { call, status: 0 })
     }
+}
+
+fn device_uid(device: AudioObjectID) -> Result<Retained<NSString>> {
+    string(
+        "reading the device id",
+        device,
+        kAudioDevicePropertyDeviceUID,
+    )
+}
+
+pub fn device_name(device: AudioObjectID) -> Result<String> {
+    string("reading the device name", device, kAudioObjectPropertyName).map(|name| name.to_string())
 }
 
 /// Reads a property that is a list of audio objects.
@@ -173,19 +177,6 @@ fn input_streams(device: AudioObjectID) -> Result<usize> {
         kAudioObjectPropertyScopeInput,
     )
     .map(|s| s.len())
-}
-
-pub fn device_name(device: AudioObjectID) -> Result<String> {
-    // SAFETY: documented as a CFString the caller releases.
-    unsafe {
-        let name: *mut NSString = get(
-            "reading the device name",
-            device,
-            kAudioObjectPropertyName,
-            kAudioObjectPropertyScopeGlobal,
-        )?;
-        Ok(Retained::from_raw(name).map_or_else(String::new, |name| name.to_string()))
-    }
 }
 
 /// Every process that macOS knows to use sound, playing or not.

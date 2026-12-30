@@ -634,6 +634,17 @@ mod tests {
         assert_eq!(history.loudest(), loud, "should be exactly the loud part");
     }
 
+    #[test]
+    fn after_forgetting_frames_are_still_counted_from_the_start() {
+        let sound = tone(RATE, 1, 0.1);
+        let mut history = History::default();
+        history.add(&sound[..FRAME * 3 / 2]);
+        history.clear();
+        history.add(&sound[FRAME * 3 / 2..FRAME * 3]);
+        assert_eq!((history.dropped, history.end()), (1, 3));
+        assert_eq!(history.frame(1), &sound[FRAME..2 * FRAME]);
+    }
+
     /// The audio thread counts on this: an answer for every sample, in order, never later than `delay`.
     #[test]
     fn every_sample_is_answered_in_time_whoever_comes_and_goes() {

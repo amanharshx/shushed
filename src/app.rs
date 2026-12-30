@@ -53,7 +53,8 @@ struct Parts {
 struct MenuBar {
     item: Retained<NSStatusItem>,
     status: Retained<NSMenuItem>,
-    again: Retained<NSMenuItem>,
+    /// In this menu and in the main menu, like the modes.
+    again: [Retained<NSMenuItem>; 2],
     picture: Retained<NSMenuItem>,
     /// The three modes, in this menu and in the main menu.
     modes: [Retained<NSMenuItem>; 6],
@@ -216,8 +217,12 @@ define_class!(
             let parts = self.ivars();
             let ticks = parts.ticks.get();
             parts.ticks.set(ticks.wrapping_add(1));
+            let visible = self.dashboard().window.isVisible();
+            if !visible && parts.settings.borrow().mode.is_none() {
+                return; // Nothing changes by itself.
+            }
             // Every second. With the window closed only now and then, to know which apps have played.
-            if ticks.is_multiple_of(if self.dashboard().window.isVisible() { 4 } else { 20 }) {
+            if ticks.is_multiple_of(if visible { 4 } else { 20 }) {
                 self.list_apps();
             }
             self.refresh();
@@ -286,7 +291,7 @@ impl App {
         let app = NSApplication::sharedApplication(self.mtm());
         app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
         self.list_apps();
-        self.dashboard().update(&self.state());
+        self.dashboard().update(&self.state(true));
         self.dashboard().window.makeKeyAndOrderFront(None);
         self.dashboard().scope.set_running(true);
         app.activate();
@@ -382,7 +387,8 @@ impl App {
         *parts.apps.borrow_mut() = rows;
     }
 
-    fn state(&self) -> State {
+    /// The window shows a little more than the menus. Finding that out takes time, so it is only done for the window.
+    fn state(&self, for_window: bool) -> State {
         let parts = self.ivars();
         let settings = parts.settings.borrow();
         let status = parts.controller.status();
@@ -391,6 +397,7 @@ impl App {
             _ if parts.welcome.get() => Phase::Welcome,
             _ if settings.mode.is_none() => Phase::Off,
             Status::Off | Status::Starting => Phase::Starting,
+            Status::Asking => Phase::Asking,
             Status::NotAllowed => Phase::NotAllowed,
             Status::Failed(error) => Phase::Failed(error.clone()),
             Status::On(shared) => {
@@ -409,8 +416,9 @@ impl App {
             phase,
             mode: settings.mode,
             delay,
-            output: hal::default_output()
-                .and_then(hal::device_name)
+            output: for_window
+                .then(|| hal::device_name(hal::default_output().ok()?).ok())
+                .flatten()
                 .unwrap_or_default(),
             background: settings.background,
             apps: parts.apps.borrow().clone(),
@@ -423,11 +431,12 @@ impl App {
     }
 
     fn refresh(&self) {
-        let state = self.state();
+        let for_window = self.dashboard().window.isVisible() || self.ivars().ticks.get() == 0;
+        let state = self.state(for_window);
         if let Some(menu) = self.ivars().menu.get() {
             menu.update(&state, self.mtm());
         }
-        if self.dashboard().window.isVisible() || self.ivars().ticks.get() == 0 {
+        if for_window {
             self.dashboard().update(&state);
             self.speak(&state);
         }
@@ -469,24 +478,19 @@ impl MenuBar {
         let (headline, detail) = state.words();
         let line = match state.phase {
             Phase::Voices | Phase::Following => format!("{headline}, {} ms behind", state.delay),
-            Phase::Failed(_) => detail.lines().next().unwrap_or_default().to_owned(),
+            Phase::Failed(_) => detail.lines().last().unwrap_or_default().to_owned(),
             _ => headline,
         };
         self.status.setTitle(&NSString::from_str(&line));
         for (at, item) in self.modes.iter().enumerate() {
             item.setState(checked(MODES[at % MODES.len()].1 == state.mode));
         }
-        self.again.setEnabled(state.phase == Phase::Following);
+        for item in &self.again {
+            item.setEnabled(state.phase == Phase::Following);
+        }
         self.picture.setState(checked(state.picture));
         if let Some(button) = self.item.button(mtm) {
-            let on = matches!(
-                state.phase,
-                Phase::Ready
-                    | Phase::Voices
-                    | Phase::Listening
-                    | Phase::Following
-                    | Phase::Comparing
-            );
+            let on = state.phase == Phase::Ready || state.phase.plays();
             button.setAppearsDisabled(!on);
         }
     }
@@ -513,6 +517,11 @@ fn menus(mtm: MainThreadMarker, target: &AnyObject) -> (Retained<NSMenu>, MenuBa
         item
     };
     let line = |menu: &NSMenu| menu.addItem(&NSMenuItem::separatorItem(mtm));
+    let again = |menu: &NSMenu| {
+        line(menu);
+        let action = Some(sel!(chooseSpeakerAgain:));
+        add(menu, "Choose Speaker Again", action, "r", Some(target))
+    };
     let modes = |menu: &NSMenu| {
         std::array::from_fn::<_, 3, _>(|at| {
             let item = add(
@@ -563,7 +572,8 @@ fn menus(mtm: MainThreadMarker, target: &AnyObject) -> (Retained<NSMenu>, MenuBa
     );
     line(&app);
     add(&app, "Quit Vaccuum BG", Some(sel!(terminate:)), "q", None);
-    let play = modes(&place("Play"));
+    let play = place("Play");
+    let (play, again_in_play) = (modes(&play), again(&play));
     let window = place("Window");
     let picture = add(
         &window,
@@ -581,26 +591,27 @@ fn menus(mtm: MainThreadMarker, target: &AnyObject) -> (Retained<NSMenu>, MenuBa
         None,
     );
     add(&window, "Close", Some(sel!(performClose:)), "w", None);
+    line(&window);
+    add(
+        &window,
+        "Bring All to Front",
+        Some(sel!(arrangeInFront:)),
+        "",
+        None,
+    );
+    NSApplication::sharedApplication(mtm).setWindowsMenu(Some(&window));
 
     let bar = menu("");
     let status = add(&bar, "", None, "", None);
     status.setEnabled(false);
     line(&bar);
-    let choices = modes(&bar);
-    line(&bar);
-    let again = add(
-        &bar,
-        "Choose the Speaker Again",
-        Some(sel!(chooseSpeakerAgain:)),
-        "r",
-        Some(target),
-    );
+    let (choices, again) = (modes(&bar), again(&bar));
     line(&bar);
     add(
         &bar,
         "Open Vaccuum BG",
         Some(sel!(openWindow:)),
-        "o",
+        "",
         Some(target),
     );
     add(&bar, "Quit Vaccuum BG", Some(sel!(terminate:)), "q", None);
@@ -618,7 +629,7 @@ fn menus(mtm: MainThreadMarker, target: &AnyObject) -> (Retained<NSMenu>, MenuBa
         MenuBar {
             item,
             status,
-            again,
+            again: [again, again_in_play],
             picture,
             modes: [a, b, c, d, e, f],
         },
