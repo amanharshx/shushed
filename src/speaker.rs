@@ -757,15 +757,18 @@ mod tests {
     /// Someone who says "mm" while listening is not background, and is heard when it is their turn.
     #[test]
     fn a_partner_who_keeps_nodding_along_is_heard_afterwards() {
-        let (one, two) = (reading("Daniel", 26, 0.1), reading("Karen", 18, 0.07));
         let second = 48_000;
+        let (one, two) = (reading("Daniel", 18, 0.1), reading("Karen", 12, 0.07));
+        let syllables = two.windows(second / 5).step_by(second / 20);
+        let mm = syllables
+            .max_by(|a, b| energy(a).total_cmp(&energy(b)))
+            .unwrap();
         let mut sound = [&one[..6 * second], &two[..6 * second]].concat();
-        for round in 0..8 {
-            let (from, mm) = ((6 + 2 * round) * second, 6 * second + round * second / 5);
-            sound.extend(&one[from..from + 3 * second / 2]);
-            sound.extend(vec![0.0; second / 10]);
-            sound.extend(&two[mm..mm + second / 5]);
-            sound.extend(vec![0.0; second / 5]);
+        for talk in one[6 * second..].chunks_exact(6 * second / 5) {
+            sound.extend(talk);
+            for part in [&vec![0.0; second / 10], mm, &vec![0.0; second / 10]] {
+                sound.extend(part);
+            }
         }
         let turn = sound.len() / second;
         sound.extend(&two[8 * second..12 * second]);
