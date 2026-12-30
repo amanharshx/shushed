@@ -1,0 +1,27 @@
+[package]
+name = "vaccuum-bg"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.92"
+description = "Plays only the voice from whatever is playing on your Mac, live."
+
+[dependencies]
+block2 = "0.6"
+hound = "3.5"
+objc2 = "0.6"
+objc2-app-kit = "0.3.2"
+objc2-audio-toolbox = "0.3.2"
+objc2-core-audio = "0.3.2"
+objc2-core-audio-types = "0.3.2"
+objc2-core-foundation = "0.3.2"
+objc2-foundation = "0.3.2"
+ort = "=2.0.0-rc.15"
+rtrb = "0.4"
+
+[profile.release]
+# A crash must end the process: macOS then un-mutes the apps we were tapping.
+panic = "abort"
+
+# Tests push real audio through the models, so build them optimised too.
+[profile.dev]
+opt-level = 2
