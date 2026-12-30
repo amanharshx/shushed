@@ -125,6 +125,12 @@ pub fn run(
         shared.longest.load(Relaxed) as f64 / 1e3,
     );
     let tracks = recorded.lock().map_err(|_| "the recorder failed")?;
+    if let Some(samples) = shift(&tracks[0], &tracks[1], rate as usize) {
+        println!(
+            "measured: it is {:.1} ms behind",
+            samples as f64 / rate * 1e3
+        );
+    }
     let spec = hound::WavSpec {
         channels: 1,
         sample_rate: rate as u32,
@@ -137,4 +143,51 @@ pub fn run(
         wav.finalize()?;
     }
     Ok(())
+}
+
+/// How many samples `voice` comes after `original`, up to 0.4 s: the shift at which four seconds of the two fit best.
+fn shift(original: &[f32], voice: &[f32], rate: usize) -> Option<usize> {
+    let (most, length) = (rate * 2 / 5, 4 * rate);
+    let energy = |from: usize| {
+        voice[from..from + length]
+            .iter()
+            .map(|s| s * s)
+            .sum::<f32>()
+    };
+    let last = voice.len().min(original.len()).checked_sub(length)?;
+    let loudest = (most..=last)
+        .step_by(rate / 10)
+        .max_by(|a, b| energy(*a).total_cmp(&energy(*b)))?;
+    // Every seventh sample is enough to tell the shifts apart.
+    let fit = |shift: &usize| -> f32 {
+        let earlier = original[loudest - shift..].iter().step_by(7);
+        let later = voice[loudest..loudest + length].iter().step_by(7);
+        earlier.zip(later).map(|(a, b)| a * b).sum()
+    };
+    (0..most).max_by(|a, b| fit(a).total_cmp(&fit(b)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_shift_between_two_recordings_is_found_to_the_sample() {
+        // Noise, and the same noise later and quieter with something else on top.
+        let mut state = 1u32;
+        let mut noise = || {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 16) as f32 / 32_768.0 - 1.0
+        };
+        let original: Vec<f32> = (0..60_000).map(|_| noise()).collect();
+        for late in [0, 517, 3000] {
+            let voice: Vec<f32> = (0..60_000)
+                .map(|at: usize| {
+                    at.checked_sub(late).map_or(0.0, |at| original[at]) * 0.3 + noise() * 0.2
+                })
+                .collect();
+            assert_eq!(shift(&original, &voice, 8_000), Some(late));
+        }
+        assert_eq!(shift(&original[..100], &original[..100], 8_000), None);
+    }
 }

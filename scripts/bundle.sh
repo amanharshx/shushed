@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds "target/Vaccuum BG.app". macOS grants the audio permission to an app, so the filter has to run as one.
+# Builds "target/Vacuum BG.app". macOS grants the audio permission to an app, so the filter has to run as one.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -11,8 +11,8 @@ if ! command -v cargo >/dev/null; then
   echo "Rust is missing. Install it from https://rustup.rs and run this again."
   exit 1
 fi
-if pgrep -f "$PWD/target/Vaccuum BG.app/Contents/MacOS/" >/dev/null; then
-  echo "Vaccuum BG is running. Quit it first, from its menu bar item, and run this again."
+if pgrep -f "$PWD/target/Vacuum BG.app/Contents/MacOS/" >/dev/null; then
+  echo "Vacuum BG is running. Quit it first, from its menu bar item, and run this again."
   exit 1
 fi
 if ! shasum -a 256 -c --status scripts/models.sha256 2>/dev/null; then
@@ -21,12 +21,13 @@ if ! shasum -a 256 -c --status scripts/models.sha256 2>/dev/null; then
 fi
 cargo build --release
 
-app="target/Vaccuum BG.app"
-rm -rf "target/Vaccuum BG.app"
+app="target/Vacuum BG.app"
+rm -rf "target/Vacuum BG.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/models"
-cp target/release/vaccuum-bg "$app/Contents/MacOS/"
+cp target/release/vacuum-bg "$app/Contents/MacOS/"
 cp models/{enroll.onnx,chunk_int8.onnx,LICENSE,NOTICE} "$app/Contents/Resources/models/"
 cp scripts/Info.plist "$app/Contents/Info.plist"
+python3 scripts/licenses.py "$app/Contents/Resources/Licenses.txt"
 cp assets/compiled/Assets.car assets/compiled/AppIcon.icns assets/Credits.rtf "$app/Contents/Resources/"
 
 # macOS ties the permission to the signature. With a real identity it survives rebuilds. An ad-hoc signature changes

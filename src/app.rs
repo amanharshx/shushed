@@ -183,7 +183,7 @@ define_class!(
         fn toggle_login(&self, checkbox: &NSButton) {
             let wanted = checkbox.state() == NSControlStateValueOn;
             if wanted && is_temporary_copy() {
-                self.explain("Move Vaccuum BG first", ns_string!("Quit it, drag it to Applications, and open it there. Then it can open at login."));
+                self.explain("Move Vacuum BG first", ns_string!("Quit it, drag it to Applications, and open it there. Then it can open at login."));
                 return self.refresh();
             }
             // SAFETY: plain calls on the service macOS keeps for this app.
@@ -195,7 +195,7 @@ define_class!(
             self.ivars().login.store(status == SMAppServiceStatus::Enabled, Relaxed);
             if wanted && status == SMAppServiceStatus::RequiresApproval {
                 // It was switched off there before, and only the user can switch it on again.
-                self.explain("macOS needs your approval", ns_string!("Turn on Vaccuum BG under Open at Login."));
+                self.explain("macOS needs your approval", ns_string!("Turn on Vacuum BG under Open at Login."));
                 // SAFETY: as above.
                 unsafe { SMAppService::openSystemSettingsLoginItems() };
             } else if let Err(error) = result {
@@ -220,6 +220,14 @@ define_class!(
             let page = ns_string!("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture");
             if let Some(url) = NSURL::URLWithString(page) {
                 NSWorkspace::sharedWorkspace().openURL(&url);
+            }
+        }
+
+        #[unsafe(method(openLicenses:))]
+        fn open_licenses(&self, _sender: &AnyObject) {
+            let (name, kind) = (ns_string!("Licenses"), ns_string!("txt"));
+            if let Some(file) = NSBundle::mainBundle().URLForResource_withExtension(Some(name), Some(kind)) {
+                NSWorkspace::sharedWorkspace().openURL(&file);
             }
         }
 
@@ -478,7 +486,7 @@ impl App {
     /// Tells VoiceOver when the state changes, wherever its cursor is.
     fn speak(&self, state: &State) {
         let (headline, detail) = state.words();
-        // Somebody new talks all the time in some videos. That is no news.
+        // In some videos somebody new talks all the time. Announcing each of them would only disturb.
         let somebody_new = state.phase == Phase::Listening && self.ivars().followed.get();
         self.ivars()
             .followed
@@ -575,16 +583,18 @@ fn menus(mtm: MainThreadMarker, target: &AnyObject) -> (Retained<NSMenu>, MenuBa
         inside
     };
     // Without a target, these go to the app and the window themselves.
-    let app = place("Vaccuum BG");
+    let app = place("Vacuum BG");
     add(
         &app,
-        "About Vaccuum BG",
+        "About Vacuum BG",
         Some(sel!(orderFrontStandardAboutPanel:)),
         "",
         None,
     );
+    let licenses = Some(sel!(openLicenses:));
+    add(&app, "Licenses", licenses, "", Some(target));
     line(&app);
-    add(&app, "Hide Vaccuum BG", Some(sel!(hide:)), "h", None);
+    add(&app, "Hide Vacuum BG", Some(sel!(hide:)), "h", None);
     let others = add(
         &app,
         "Hide Others",
@@ -602,7 +612,7 @@ fn menus(mtm: MainThreadMarker, target: &AnyObject) -> (Retained<NSMenu>, MenuBa
         None,
     );
     line(&app);
-    add(&app, "Quit Vaccuum BG", Some(sel!(terminate:)), "q", None);
+    add(&app, "Quit Vacuum BG", Some(sel!(terminate:)), "q", None);
     let play = place("Play");
     let (play, again_in_play) = (modes(&play), again(&play));
     let window = place("Window");
@@ -640,18 +650,18 @@ fn menus(mtm: MainThreadMarker, target: &AnyObject) -> (Retained<NSMenu>, MenuBa
     line(&bar);
     add(
         &bar,
-        "Open Vaccuum BG",
+        "Open Vacuum BG",
         Some(sel!(openWindow:)),
         "",
         Some(target),
     );
-    add(&bar, "Quit Vaccuum BG", Some(sel!(terminate:)), "q", None);
+    add(&bar, "Quit Vacuum BG", Some(sel!(terminate:)), "q", None);
 
     let item = NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength);
     item.setMenu(Some(&bar));
     if let Some(button) = item.button(mtm) {
         button.setImage(Some(&symbol()));
-        button.setToolTip(Some(ns_string!("Vaccuum BG")));
+        button.setToolTip(Some(ns_string!("Vacuum BG")));
     }
     let [a, b, c] = choices;
     let [d, e, f] = play;
@@ -698,7 +708,7 @@ fn symbol() -> Retained<NSImage> {
         NSImage::initWithData(NSImage::alloc(), &data).expect("the symbol is part of the app");
     image.setSize(NSSize::new(18.0, 18.0));
     image.setTemplate(true);
-    image.setAccessibilityDescription(Some(ns_string!("Vaccuum BG")));
+    image.setAccessibilityDescription(Some(ns_string!("Vacuum BG")));
     image
 }
 

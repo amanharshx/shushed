@@ -1,10 +1,10 @@
 //! Plays only the voice from whatever is playing on your Mac, live.
 //!
-//! vaccuum-bg    the menu bar app
-//! vaccuum-bg permission    end with 0 if macOS lets the app hear others. The app asks itself this way, see `permission.rs`
-//! vaccuum-bg clean <in.wav> <out.wav> [--main-speaker]    filter a file with the same code
-//! vaccuum-bg preview <clip.wav> <folder>    draw the window in every state to image files
-//! vaccuum-bg selftest <clip.wav> <folder> [--main-speaker] [--block=512]
+//! vacuum-bg    the menu bar app
+//! vacuum-bg permission    end with 0 if macOS lets the app hear others. The app asks itself this way, see `permission.rs`
+//! vacuum-bg clean <in.wav> <out.wav> [--main-speaker]    filter a file with the same code
+//! vacuum-bg preview <clip.wav> <folder>    draw the window in every state to image files
+//! vacuum-bg selftest <clip.wav> <folder> [--main-speaker] [--block=512]
 //!               prove the live path and measure its delay. Silent if the clip starts with a second of silence.
 //!               `--block` is in samples at 48 kHz.
 
@@ -34,11 +34,11 @@ use std::sync::atomic::Ordering::Relaxed;
 use engine::{AnyError, Mode, Pipeline, Shared};
 use speaker::{Model, SpeakerLock};
 
-const USAGE: &str = "usage: vaccuum-bg    open the app
-       vaccuum-bg apps
-       vaccuum-bg clean <in.wav> <out.wav> [--main-speaker]
-       vaccuum-bg preview <clip.wav> <folder>
-       vaccuum-bg selftest <clip.wav> <folder> [--main-speaker] [--block=512]";
+const USAGE: &str = "usage: vacuum-bg    open the app
+       vacuum-bg apps
+       vacuum-bg clean <in.wav> <out.wav> [--main-speaker]
+       vacuum-bg preview <clip.wav> <folder>
+       vacuum-bg selftest <clip.wav> <folder> [--main-speaker] [--block=512]";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();

@@ -84,14 +84,14 @@ impl State {
         let (headline, detail) = match &self.phase {
             Phase::Welcome => (
                 "Hear the voice, not the music",
-                "macOS will ask to let Vaccuum BG record system audio.\nNothing is saved, and nothing leaves your Mac.".into(),
+                "macOS will ask to let Vacuum BG record system audio.\nThe sound is never saved, and nothing leaves your Mac.".into(),
             ),
             Phase::Asking => (
                 "macOS is asking for permission",
                 "Choose Allow, and only voices will play.".into(),
             ),
             Phase::NotAllowed => (
-                "Vaccuum BG can’t hear your apps",
+                "Vacuum BG can’t hear your apps",
                 "Allow it in System Settings, under System Audio Recording Only.\nIt starts by itself after that.".into(),
             ),
             Phase::Off => ("Off", "Everything plays as it is.".into()),
@@ -404,7 +404,7 @@ impl Dashboard {
             window.setReleasedWhenClosed(false);
             window
         };
-        window.setTitle(ns_string!("Vaccuum BG"));
+        window.setTitle(ns_string!("Vacuum BG"));
         window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
         window.setTitlebarAppearsTransparent(true);
         window.setMovableByWindowBackground(true);

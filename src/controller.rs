@@ -39,7 +39,7 @@ pub enum Status {
 pub struct Controller {
     commands: Sender<Command>,
     status: Arc<Mutex<Status>>,
-    /// See `Shared::set_background`. Kept here for the engines still to come.
+    /// See `Shared::set_background`. Every new filter starts with it.
     background: Arc<AtomicU32>,
     /// How often a mode was chosen. A start gives way as soon as another one is.
     choices: Arc<AtomicUsize>,

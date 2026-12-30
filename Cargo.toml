@@ -1,9 +1,11 @@
 [package]
-name = "vaccuum-bg"
-version = "0.2.1"
+name = "vacuum-bg"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.92"
 description = "Plays only the voice from whatever is playing on your Mac, live."
+license = "MIT"
+repository = "https://github.com/amanharshx/vacuum-bg"
 
 [dependencies]
 block2 = "0.6"
