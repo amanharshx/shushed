@@ -7,6 +7,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use objc2::rc::{Retained, Weak};
 use objc2::runtime::{AnyObject, Bool, ProtocolObject};
@@ -79,6 +80,24 @@ define_class!(
         fn reopened(&self, _app: &NSApplication, _visible: Bool) -> Bool {
             self.open_window();
             Bool::NO
+        }
+
+        #[unsafe(method(applicationWillTerminate:))]
+        fn quits(&self, _notification: &NSNotification) {
+            // Gives the apps their own sound back without a click, if that can be done quickly.
+            let controller = &self.ivars().controller;
+            controller.set(None);
+            let asked = Instant::now();
+            while !matches!(controller.status(), Status::Off) && asked.elapsed() < Duration::from_millis(300) {
+                thread::sleep(Duration::from_millis(5));
+            }
+            NSUserDefaults::standardUserDefaults().synchronize();
+            unsafe extern "C" {
+                fn _exit(code: i32) -> !;
+            }
+            // SAFETY: ends the process at once. A normal exit takes the speaker model's library apart first, and crashes
+            // when another thread is just loading the model.
+            unsafe { _exit(0) }
         }
     }
 
@@ -170,6 +189,10 @@ define_class!(
         #[unsafe(method(toggleLogin:))]
         fn toggle_login(&self, checkbox: &NSButton) {
             let wanted = checkbox.state() == NSControlStateValueOn;
+            if wanted && is_temporary_copy() {
+                self.explain("Move Vaccuum BG first", ns_string!("Quit it, drag it to Applications, and open it there. Then it can open at login."));
+                return self.refresh();
+            }
             // SAFETY: plain calls on the service macOS keeps for this app.
             let (result, status) = unsafe {
                 let service = SMAppService::mainAppService();
@@ -361,6 +384,10 @@ impl App {
         let alert = NSAlert::new(self.mtm());
         alert.setMessageText(&NSString::from_str(title));
         alert.setInformativeText(reason);
+        // An open message must not hold up logging out, or a newer copy of the app.
+        alert
+            .window()
+            .setPreventsApplicationTerminationWhenModal(false);
         alert.beginSheetModalForWindow_completionHandler(&self.dashboard().window, None);
     }
 
@@ -662,6 +689,11 @@ fn symbol() -> Retained<NSImage> {
     image.setTemplate(true);
     image.setAccessibilityDescription(Some(ns_string!("Vaccuum BG")));
     image
+}
+
+/// macOS runs a downloaded app from a hidden copy until someone moves it. At the next login that copy is gone.
+fn is_temporary_copy() -> bool {
+    std::env::current_exe().is_ok_and(|exe| exe.iter().any(|folder| folder == "AppTranslocation"))
 }
 
 /// Whether macOS opened the app because the user logged in, rather than because someone wants to see it.
