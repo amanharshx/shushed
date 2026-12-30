@@ -457,13 +457,13 @@ impl Dashboard {
             .setHidden(!state.phase.plays() || state.background == 1.0);
         self.scope.set_still(!state.picture);
         self.scope.set_welcome(state.phase == Phase::Welcome);
-        // Return presses it, unless that would interrupt what is playing.
+        // Return presses it, unless that would interrupt what is playing. Only set when it changes: AppKit draws the whole
+        // window again for it.
         let default = action.is_some() && !state.phase.plays();
-        self.action.setKeyEquivalent(if default {
-            ns_string!("\r")
-        } else {
-            ns_string!("")
-        });
+        let key = if default { "\r" } else { "" };
+        if self.action.keyEquivalent().to_string() != key {
+            self.action.setKeyEquivalent(&NSString::from_str(key));
+        }
         if let Some((title, selector)) = action {
             self.action.setTitle(&NSString::from_str(title));
             // SAFETY: every action takes the sender as its only argument.
