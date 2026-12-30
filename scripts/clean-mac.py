@@ -1,0 +1,211 @@
+#!/usr/bin/env python3
+"""Tries the finished app the way a new user meets it, on a Mac that has never seen it.
+
+It opens the app, answers macOS's permission prompt, plays a clip in Chrome, uses both modes, turns on "Open at login"
+and quits. Then the self-test records what the filter does to the clip. It stops at the first thing that goes wrong.
+Pictures and recordings go to clean-mac/.
+
+For GitHub's machines only, because it allows itself things that a person should decide.
+
+usage: clean-mac.py "path/to/Vaccuum BG.app"
+"""
+
+import array
+import math
+import os
+import random
+import shutil
+import struct
+import subprocess
+import sys
+import time
+import wave
+from pathlib import Path
+
+if os.environ.get("GITHUB_ACTIONS") != "true":
+    sys.exit("This is for a throwaway Mac, not for yours.")
+
+APP = Path(sys.argv[1]).resolve()
+OUT = Path("clean-mac").resolve()
+OUT.mkdir(exist_ok=True)
+RATE = 48_000
+SAID = (
+    "Good evening, and welcome back to the programme. Tonight we are talking about the old harbour, and about the people "
+    "who still live beside it. [[slnc 2500]] My grandfather built boats there for almost forty years. He used to say that "
+    "the sea gives you nothing for free, and that every plank has to earn its place."
+)
+
+
+def run(*command, seconds=30):
+    """What a command says. Nothing may wait for ever, and a question on the screen that nobody answers would."""
+    return subprocess.run(command, capture_output=True, text=True, timeout=seconds).stdout.strip()
+
+
+def on_screen(action, process='(first process whose bundle identifier is "dev.vaccuum-bg")'):
+    """Reads and clicks what is on the screen, by the names that VoiceOver uses. The app's own window by default."""
+    return run("osascript", "-e", f'tell application "System Events" to tell {process} to {action}')
+
+
+def texts():
+    return on_screen("get value of every static text of window 1")
+
+
+def picture(name):
+    number = len(list(OUT.glob("*.png"))) + 1
+    run("screencapture", "-x", OUT / f"{number:02}-{name.replace(' ', '-')}.png")
+
+
+def fail(what):
+    picture("failed")
+    sys.exit(f"FAILED: {what}")
+
+
+def wait_for(what, happened, seconds=20):
+    end = time.time() + seconds
+    while not happened():
+        if time.time() > end:
+            fail(what)
+        time.sleep(0.3)
+    print("ok:", what, flush=True)
+    picture(what)
+
+
+def open_copy(what, app, instead_of):
+    """Two copies would filter each other's sound, so the newer one quits the older."""
+    run("open", "-n", app)
+    wait_for(what, lambda: not run("pgrep", "-f", instead_of / "Contents/MacOS")
+             and "Open at login" in on_screen("get name of every checkbox of window 1"))
+
+
+def quit_app(what):
+    run("osascript", "-e", 'tell application id "dev.vaccuum-bg" to quit')
+    wait_for(what, lambda: not run("pgrep", "-f", APP / "Contents/MacOS"), seconds=5)
+
+
+def loudness(sound):
+    """In dB below full scale."""
+    return 10 * math.log10(sum(x * x for x in sound) / max(len(sound), 1) + 1e-12)
+
+
+def make_clip():
+    """A voice over music, both equally loud, after a second of silence and four of music. Returns the voice alone."""
+    run("say", "-o", OUT / "said.wav", "--data-format=LEI16@48000", SAID)
+    with wave.open(str(OUT / "said.wav")) as file:
+        said = array.array("h", file.readframes(file.getnframes()))
+    random.seed(1)
+    bars = []
+    for chord in [(220, 277.2, 329.6, 440), (174.6, 220, 261.6, 349.2), (196, 246.9, 293.7, 392), (164.8, 207.7, 246.9, 329.6)]:
+        for _ in range(2):
+            for i in range(RATE // 2):
+                t = i / RATE
+                notes = sum(math.sin(math.tau * f * n * t) / n for f in chord for n in (1, 2, 4))
+                drum = random.gauss(0, 1.2) * math.exp(-40 * t)
+                bars.append(notes * math.exp(-2.5 * t) * min(1, i / 200) + drum)
+    talking = [x / 32768 for x in said if abs(x) > 50]
+    voice_gain = 10 ** ((-24 - loudness(talking)) / 20) / 32768
+    music_gain = 10 ** ((-24 - loudness(bars)) / 20)
+    voice = [0.0] * (5 * RATE) + [x * voice_gain for x in said] + [0.0] * (2 * RATE)
+    music = [0.0 if i < RATE else bars[i % len(bars)] * music_gain for i in range(len(voice))]
+    with wave.open(str(OUT / "clip.wav"), "w") as file:
+        file.setparams((1, 2, RATE, 0, "NONE", ""))
+        file.writeframes(array.array("h", (int(32767 * max(-1, min(1, v + m))) for v, m in zip(voice, music))).tobytes())
+    return voice
+
+
+def recording(file):
+    """The samples of a WAV file with floats in it, which Python's own reader does not know."""
+    data, at = file.read_bytes(), 12
+    while data[at : at + 4] != b"data":
+        at += 8 + struct.unpack("<I", data[at + 4 : at + 8])[0]
+    return array.array("f", data[at + 8 :])
+
+
+def self_test(mode, voice):
+    folder = OUT / mode
+    folder.mkdir()
+    run("open", "-n", "-W", APP, "--stdout", folder / "log.txt", "--stderr", folder / "errors.txt", "--args",
+        "selftest", OUT / "clip.wav", folder, *(["--main-speaker"] if mode == "main-speaker" else []), seconds=90)
+    print((folder / "log.txt").read_text() + (folder / "errors.txt").read_text())
+    before, after = recording(folder / "original.wav"), recording(folder / "voice.wav")
+    # The music begins one second into the clip.
+    start = next(i for i, x in enumerate(before) if abs(x) > 0.001) - RATE
+    tenth = RATE // 10
+    silent = [loudness(voice[i : i + tenth]) < -70 for i in range(0, len(voice), tenth)]
+    # Where nobody has talked for half a second and nobody will for as long. The filter's delay fits in between.
+    pauses = [i * tenth for i in range(15, len(silent) - 15) if all(silent[i - 5 : i + 6])]
+    talking = [i * tenth for i in range(len(silent)) if not silent[i]]
+    if len(pauses) < 20 or len(talking) < 80:
+        fail(f"the clip has {len(pauses)} tenths of a second of pauses and {len(talking)} of talking")
+    pick = lambda sound, places, shift: [x for i in places for x in sound[start + shift + i : start + shift + i + tenth]]
+    late = int(0.1 * RATE)
+    gone = loudness(pick(before, pauses, 0)) - loudness(pick(after, pauses, late))
+    kept = loudness(pick(after, talking, late)) - loudness([x for i in talking for x in voice[i : i + tenth]])
+    print(f"{mode}: music {gone:.0f} dB quieter in the pauses, voice {kept:+.0f} dB")
+    if gone < 20 or kept < -10:
+        fail(f"{mode} should take at least 20 dB of the music and at most 10 dB of the voice")
+
+
+print(run("sw_vers"), run("sysctl", "-n", "machdep.cpu.brand_string"), sep="\n", flush=True)
+# GitHub turns these on. Most people have them off, and with them on the picture in the window stands still.
+for less in ("reduceMotion", "reduceTransparency"):
+    run("defaults", "write", "com.apple.universalaccess", less, "-bool", "false")
+voice = make_clip()
+
+run("open", APP)
+wait_for("first window", lambda: "Continue" in on_screen("get name of every button of window 1"))
+on_screen('click button "Continue" of window 1')
+prompt = 'process "UserNotificationCenter"'
+wait_for("permission prompt", lambda: "Allow" in on_screen("get name of every button of window 1", prompt))
+on_screen('click button "Allow" of window 1', prompt)
+wait_for("ready", lambda: "Ready" in texts())
+
+(OUT / "page.html").write_text('<title>A video</title><audio src="clip.wav" autoplay controls></audio>')
+# Otherwise macOS asks whether to open an app from the internet, and waits.
+run("sudo", "xattr", "-dr", "com.apple.quarantine", "/Applications/Google Chrome.app")
+run("open", "-a", "Google Chrome", "--args", "--no-first-run", "--no-default-browser-check",
+    "--autoplay-policy=no-user-gesture-required", f"file://{OUT}/page.html")
+wait_for("voices only", lambda: "Voices only" in texts())
+wait_for("chrome in the list", lambda: "Google Chrome" in on_screen("get value of every static text of scroll area 1 of window 1"))
+on_screen('click menu item "Main Speaker" of menu "Play" of menu bar item "Play" of menu bar 1')
+run("open", APP)
+wait_for("main speaker only", lambda: "Main speaker only" in texts())
+
+# macOS runs a download from a hidden folder until someone moves it. Such a copy is gone at the next login.
+hidden = OUT / "AppTranslocation" / APP.name
+shutil.copytree(APP, hidden, symlinks=True)
+open_copy("a hidden copy takes over", hidden, instead_of=APP)
+on_screen('click checkbox "Open at login" of window 1')
+wait_for("it wants to be moved first", lambda: "Move Vaccuum BG first" in on_screen("get value of every static text of sheet 1 of window 1"))
+open_copy("the first copy is back", APP, instead_of=hidden)
+
+on_screen('click checkbox "Open at login" of window 1')
+wait_for("open at login", lambda: any(
+    "dev.vaccuum-bg" in item and "[enabled" in item for item in run("sudo", "sfltool", "dumpbtm").split("UUID:")))
+quit_app("quits")
+
+# Someone who refuses at first and allows it later. The switch in System Settings wants a password, so the answer goes
+# straight into macOS's list, where the switch would put it.
+run("tccutil", "reset", "AudioCapture", "dev.vaccuum-bg")
+run("open", APP)
+wait_for("first window again", lambda: "Continue" in on_screen("get name of every button of window 1"))
+on_screen('click button "Continue" of window 1')
+wait_for("permission prompt again", lambda: "Allow" in on_screen("get name of every button of window 1", prompt))
+on_screen('click (first button of window 1 whose name starts with "Don")', prompt)
+wait_for("refused", lambda: "hear your apps" in texts())
+run("sqlite3", Path.home() / "Library/Application Support/com.apple.TCC/TCC.db",
+    "update access set auth_value = 2 where service = 'kTCCServiceAudioCapture' and client = 'dev.vaccuum-bg'")
+wait_for("starts by itself once allowed", lambda: "hear your apps" not in texts() and "Background" in texts())
+quit_app("quits while it starts")
+# At any moment, also while another thread loads the speaker model.
+for moment in (0.3, 0.6, 0.9, 1.2, 1.5):
+    run("open", APP)
+    time.sleep(moment)
+    quit_app(f"quits after {moment} s")
+
+for mode in ("voices", "main-speaker"):
+    self_test(mode, voice)
+if crashes := list((Path.home() / "Library/Logs/DiagnosticReports").glob("*accuum*")):
+    for file in crashes:
+        shutil.copy(file, OUT)
+    fail(f"it crashed: {[file.name for file in crashes]}")
+print("Everything works on this Mac.")

@@ -3,6 +3,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+if [[ "$(sysctl -n hw.optional.arm64 2>/dev/null)" != 1 ]]; then
+  echo "This needs a Mac with Apple silicon, an M1 or later. The speaker model's library does not exist for Intel."
+  exit 1
+fi
 if ! command -v cargo >/dev/null; then
   echo "Rust is missing. Install it from https://rustup.rs and run this again."
   exit 1

@@ -1,40 +1,34 @@
-# Push a tag like v0.2.0 to build the app and attach it to the tag's GitHub release, made here if it isn't already.
-# Run it by hand to build an older tag. The app is signed ad hoc, so macOS asks for the audio permission once per version.
+# Builds the app and tries it on Macs that have never seen it. For a tag like v0.2.0 it then offers the app on the tag's
+# GitHub release. Run it by hand to try a branch without publishing anything.
+# The app is signed ad hoc, so macOS asks for the audio permission once per version.
 name: release
 
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
-    inputs:
-      tag:
-        description: Tag to build
-        required: true
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
-  group: release-${{ inputs.tag || github.ref_name }}
+  group: release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
-  release:
+  build:
     # Built with the SDK of macOS 26, or the app would look like one for an older macOS.
     runs-on: macos-26
     timeout-minutes: 30
-    env:
-      TAG: ${{ inputs.tag || github.ref_name }}
     steps:
       - uses: actions/checkout@v7
-        with:
-          ref: refs/tags/${{ env.TAG }}
       - name: Validate release version
+        if: github.ref_type == 'tag'
         run: |
           version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)"
           app="$(plutil -extract CFBundleShortVersionString raw scripts/Info.plist)"
-          if [[ "$TAG" != "v$version" || "$app" != "$version" ]]; then
-            echo "The tag ($TAG), Cargo.toml ($version) and Info.plist ($app) must have the same version."
+          if [[ "$GITHUB_REF_NAME" != "v$version" || "$app" != "$version" ]]; then
+            echo "The tag ($GITHUB_REF_NAME), Cargo.toml ($version) and Info.plist ($app) must have the same version."
             exit 1
           fi
       - run: ./scripts/bundle.sh
@@ -42,7 +36,50 @@ jobs:
       - run: |
           ditto -c -k --keepParent "target/Vaccuum BG.app" Vaccuum-BG.zip
           shasum -a 256 Vaccuum-BG.zip > Vaccuum-BG.zip.sha256
-          gh release view "$TAG" > /dev/null 2>&1 || gh release create "$TAG" --generate-notes
-          gh release upload "$TAG" --clobber Vaccuum-BG.zip Vaccuum-BG.zip.sha256
+      - uses: actions/upload-artifact@v7
+        with:
+          name: app
+          path: Vaccuum-BG.zip*
+          retention-days: 3
+
+  try:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: app
+      - run: shasum -a 256 -c Vaccuum-BG.zip.sha256 && ditto -x -k Vaccuum-BG.zip .
+      - run: python3 scripts/clean-mac.py "Vaccuum BG.app"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: pictures-${{ matrix.os }}
+          path: |
+            clean-mac/*.png
+            clean-mac/*/*.txt
+            clean-mac/*.ips
+          retention-days: 14
+
+  publish:
+    needs: try
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: app
+      - run: |
+          gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes
+          gh release upload "$GITHUB_REF_NAME" --clobber Vaccuum-BG.zip Vaccuum-BG.zip.sha256
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
