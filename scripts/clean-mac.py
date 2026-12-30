@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Tries the finished app the way a new user meets it, on a Mac that has never seen it.
 
-It opens the app, answers macOS's permission prompt, plays a clip in Chrome, uses both modes, turns on "Open at login"
-and quits. Then the self-test records what the filter does to the clip. It stops at the first thing that goes wrong.
+It opens the app, answers macOS's permission prompt, plays a clip in Chrome, uses both modes, changes the sound output,
+restarts macOS's audio service, turns on "Open at login", refuses the permission and gives it later, and quits at many
+moments. Then the self-test records what the filter does to the clip. It stops at the first thing that goes wrong.
 Pictures and recordings go to clean-mac/.
 
 For GitHub's machines only, because it allows itself things that a person should decide.
@@ -11,6 +12,7 @@ usage: clean-mac.py "path/to/Vaccuum BG.app"
 """
 
 import array
+import ctypes
 import math
 import os
 import random
@@ -29,6 +31,7 @@ APP = Path(sys.argv[1]).resolve()
 OUT = Path("clean-mac").resolve()
 OUT.mkdir(exist_ok=True)
 RATE = 48_000
+SOUND = ctypes.CDLL("/System/Library/Frameworks/CoreAudio.framework/CoreAudio")
 SAID = (
     "Good evening, and welcome back to the programme. Tonight we are talking about the old harbour, and about the people "
     "who still live beside it. [[slnc 2500]] My grandfather built boats there for almost forty years. He used to say that "
@@ -70,11 +73,33 @@ def wait_for(what, happened, seconds=20):
     picture(what)
 
 
+def address(what, scope=b"glob"):
+    """How macOS's sound system names a property. Python has no module for it, so this uses the C library."""
+    return (ctypes.c_uint32 * 3)(int.from_bytes(what, "big"), int.from_bytes(scope, "big"), 0)
+
+
+def sound_objects(thing, *what):
+    size, found = ctypes.c_uint32(), (ctypes.c_uint32 * 1024)()
+    SOUND.AudioObjectGetPropertyDataSize(thing, address(*what), 0, None, ctypes.byref(size))
+    SOUND.AudioObjectGetPropertyData(thing, address(*what), 0, None, ctypes.byref(size), found)
+    return found[: size.value // 4]
+
+
+def play_through(output):
+    SOUND.AudioObjectSetPropertyData(1, address(b"dOut"), 0, None, 4, ctypes.byref(ctypes.c_uint32(output)))
+
+
 def open_copy(what, app, instead_of):
     """Two copies would filter each other's sound, so the newer one quits the older."""
     run("open", "-n", app)
     wait_for(what, lambda: not run("pgrep", "-f", instead_of / "Contents/MacOS")
              and "Open at login" in on_screen("get name of every checkbox of window 1"))
+
+
+def set_permission(allowed):
+    """The switch in System Settings wants a password, so this goes into macOS's list, where the switch would put it."""
+    run("sqlite3", Path.home() / "Library/Application Support/com.apple.TCC/TCC.db", f"update access set auth_value = "
+        f"{2 if allowed else 0} where service = 'kTCCServiceAudioCapture' and client = 'dev.vaccuum-bg'")
 
 
 def quit_app(what):
@@ -170,6 +195,28 @@ on_screen('click menu item "Main Speaker" of menu "Play" of menu bar item "Play"
 run("open", APP)
 wait_for("main speaker only", lambda: "Main speaker only" in texts())
 
+# As when headphones are plugged in and out, and when macOS restarts its audio service. Without Chrome, because the other
+# output of these machines has a microphone too, and then macOS asks whether Chrome may use it.
+name = texts().split("\u00b7")[1].split(",")[0].strip()
+run("pkill", "-x", "Google Chrome")
+run("say", "-o", OUT / "long.wav", "--data-format=LEI16@48000", " ".join([SAID] * 5))
+player = subprocess.Popen(["afplay", OUT / "long.wav"])
+now = sound_objects(1, b"dOut")[0]
+other = next(d for d in sound_objects(1, b"dev#") if d != now and sound_objects(d, b"stm#", b"outp"))
+for what, change in (
+    ("another output", lambda: play_through(other)),
+    ("the first output again", lambda: play_through(now)),
+    ("a new audio service", lambda: run("sudo", "killall", "coreaudiod")),
+):
+    change()
+    # The player may not survive a new audio service.
+    player.kill()
+    player = subprocess.Popen(["afplay", OUT / "long.wav"])
+    # Only a new filter looks for the main speaker again.
+    wait_for(f"starts on {what}", lambda: "Finding the main speaker" in texts())
+    wait_for(f"follows the speaker on {what}", lambda: "Main speaker only" in texts() and (name in texts()) == (what != "another output"))
+player.kill()
+
 # macOS runs a download from a hidden folder until someone moves it. Such a copy is gone at the next login.
 hidden = OUT / "AppTranslocation" / APP.name
 shutil.copytree(APP, hidden, symlinks=True)
@@ -183,8 +230,7 @@ wait_for("open at login", lambda: any(
     "dev.vaccuum-bg" in item and "[enabled" in item for item in run("sudo", "sfltool", "dumpbtm").split("UUID:")))
 quit_app("quits")
 
-# Someone who refuses at first and allows it later. The switch in System Settings wants a password, so the answer goes
-# straight into macOS's list, where the switch would put it.
+# Someone who refuses at first, allows it later, and changes their mind while the app runs.
 run("tccutil", "reset", "AudioCapture", "dev.vaccuum-bg")
 run("open", APP)
 wait_for("first window again", lambda: "Continue" in on_screen("get name of every button of window 1"))
@@ -192,9 +238,16 @@ on_screen('click button "Continue" of window 1')
 wait_for("permission prompt again", lambda: "Allow" in on_screen("get name of every button of window 1", prompt))
 on_screen('click (first button of window 1 whose name starts with "Don")', prompt)
 wait_for("refused", lambda: "hear your apps" in texts())
-run("sqlite3", Path.home() / "Library/Application Support/com.apple.TCC/TCC.db",
-    "update access set auth_value = 2 where service = 'kTCCServiceAudioCapture' and client = 'dev.vaccuum-bg'")
-wait_for("starts by itself once allowed", lambda: "hear your apps" not in texts() and "Background" in texts())
+started = lambda: any(state in texts() for state in ("Ready", "Voices only", "Finding the main speaker", "Main speaker only"))
+set_permission(True)
+wait_for("starts by itself once allowed", started)
+time.sleep(3)  # Main Speaker begins with the filter of Voices. Until it has its own, choosing Voices changes nothing.
+set_permission(False)
+on_screen('click menu item "Voices" of menu "Play" of menu bar item "Play" of menu bar 1')
+wait_for("starts no filter that would hear nothing", lambda: "hear your apps" in texts())
+set_permission(True)
+wait_for("starts by itself again", started)
+on_screen('click menu item "Main Speaker" of menu "Play" of menu bar item "Play" of menu bar 1')
 quit_app("quits while it starts")
 # At any moment, also while another thread loads the speaker model.
 for moment in (0.3, 0.6, 0.9, 1.2, 1.5):
