@@ -43,6 +43,8 @@ struct Parts {
     login: Arc<AtomicBool>,
     /// The last headline VoiceOver was given.
     spoken: RefCell<String>,
+    /// The main speaker has been found since Main Speaker was switched on.
+    followed: Cell<bool>,
     apps: RefCell<Vec<Row>>,
     ticks: Cell<u32>,
 }
@@ -435,7 +437,12 @@ impl App {
     /// Tells VoiceOver when the state changes, wherever its cursor is.
     fn speak(&self, state: &State) {
         let (headline, detail) = state.words();
-        if self.ivars().spoken.replace(headline.clone()) == headline {
+        // Somebody new talks all the time in some videos. That is no news.
+        let somebody_new = state.phase == Phase::Listening && self.ivars().followed.get();
+        self.ivars()
+            .followed
+            .set(somebody_new || state.phase == Phase::Following);
+        if somebody_new || self.ivars().spoken.replace(headline.clone()) == headline {
             return;
         }
         let text = NSString::from_str(&format!("{headline}. {}", detail.replace('\n', " ")));
@@ -660,6 +667,7 @@ pub fn run(controller: Controller) {
         comparing: Cell::new(false),
         login: Arc::default(),
         spoken: RefCell::default(),
+        followed: Cell::new(false),
         apps: RefCell::default(),
         ticks: Cell::new(0),
     };

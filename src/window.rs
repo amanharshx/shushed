@@ -261,7 +261,7 @@ impl Dashboard {
         for (at, tip) in [
             "Everything plays as it is",
             "Every voice, without music or noise",
-            "Only the person who talks the most",
+            "The people in front, without singing or voices behind them",
         ]
         .iter()
         .enumerate()

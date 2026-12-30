@@ -9,12 +9,14 @@
 
 mod app;
 mod apps;
+mod attunz;
 mod controller;
 mod engine;
 mod hal;
 mod isolate;
 mod permission;
 mod preview;
+mod resample;
 mod scope;
 mod selftest;
 mod settings;
