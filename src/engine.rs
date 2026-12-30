@@ -1,12 +1,13 @@
 //! The live path: what apps are playing, the voice in it, the speakers. All in one audio callback.
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{
     AtomicBool, AtomicU32, AtomicU64, AtomicUsize,
     Ordering::{Acquire, Relaxed, Release},
 };
 use std::thread::{self, JoinHandle};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use rtrb::{Consumer, Producer, RingBuffer};
 
@@ -81,7 +82,11 @@ pub struct Shared {
     pub locked: AtomicBool,
     /// Asks the speaker lock to choose again.
     pub forget: AtomicBool,
+    /// The speaker model has stopped, so every voice plays from now on.
+    pub broken: AtomicBool,
     stop: AtomicBool,
+    /// Filters, but plays nothing.
+    pub silent: AtomicBool,
     /// Samples of digital silence in a row, up to now.
     silence: AtomicU64,
     /// Recent loudness of everything that is playing, as the bits of an f32: mean square of the samples.
@@ -107,8 +112,7 @@ pub struct Pipeline {
     /// Mean square of the sound over the last 0.1 s.
     power: f32,
     /// Everything that played, held back until its voice is ready, so that the two can be mixed and compared.
-    original: Vec<f32>,
-    at: usize,
+    original: VecDeque<f32>,
     /// The block being processed, as it came in.
     incoming: Vec<f32>,
     /// Share of the original in the output just now. Moves to `Shared::background` without a jump.
@@ -154,9 +158,12 @@ impl Pipeline {
             rate,
             silent: 0,
             power: 0.0,
-            original: vec![0.0; delay],
+            original: {
+                let mut line = VecDeque::with_capacity(delay + 1);
+                line.resize(delay, 0.0);
+                line
+            },
             incoming: vec![0.0; Isolator::MAX_FRAMES],
-            at: 0,
             background: 0.0,
             level: Level::default(),
             counted: 0,
@@ -207,8 +214,8 @@ impl Pipeline {
         let wanted = f32::from_bits(self.shared.background.load(Relaxed));
         let step = 1.0 / (self.rate as f32 * 0.05);
         for (index, sample) in voice.iter_mut().enumerate() {
-            let original = std::mem::replace(&mut self.original[self.at], self.incoming[index]);
-            self.at = (self.at + 1) % self.delay;
+            self.original.push_back(self.incoming[index]);
+            let original = self.original.pop_front().unwrap_or_default();
             self.background += (wanted - self.background).clamp(-step, step);
             *sample += (original - *sample) * self.background;
             self.note(original, *sample);
@@ -282,6 +289,7 @@ impl SpeakerThread {
                     if lock.push(&heard, state.loudness(), &mut answer).is_err()
                         || answers.push_entire_slice(&answer).is_err()
                     {
+                        state.broken.store(true, Relaxed);
                         break;
                     }
                     state.locked.store(lock.is_locked(), Relaxed);
@@ -302,7 +310,10 @@ impl SpeakerThread {
     }
 
     fn process(&mut self, block: &mut [f32]) {
-        self.lost |= self.to_model.push_entire_slice(block).is_err();
+        if self.to_model.push_entire_slice(block).is_err() {
+            self.lost = true;
+            self.shared.broken.store(true, Relaxed);
+        }
         if let Some(worker) = &self.worker {
             worker.thread().unpark();
         }
@@ -364,6 +375,11 @@ pub const BLOCK: f64 = 128.0 / 48_000.0;
 /// Time the speaker model gets for each answer, in seconds. It usually needs 4 ms.
 const MODEL_TIME: f64 = 0.010;
 
+/// Sound a new filter has to hear before it is as good as one that has been running.
+const WARM_UP: Duration = Duration::from_millis(500);
+/// How long a filter takes to fade in or out.
+const FADE: Duration = Duration::from_millis(20);
+
 /// The voice filter, running on the default output. Dropping it gives the apps their own sound back.
 pub struct Engine {
     playback: Playback,
@@ -385,14 +401,21 @@ impl Engine {
         let shared = Arc::new(Shared::default());
         let mut pipeline = Pipeline::new(rate, block, model, shared.clone())?;
         let delay = pipeline.delay;
-        let mut voice = vec![0.0f32; Isolator::MAX_FRAMES];
+        let mut voice = vec![0.0f32; block.max(Isolator::MAX_FRAMES)];
         let stats = shared.clone();
+        let (mut volume, step) = (0.0f32, 1.0 / (rate * FADE.as_secs_f64()) as f32);
         let callback = Box::new(move |mut cycle: hal::Cycle| {
             let started = Instant::now();
             let heard = cycle.tap(0);
-            let voice = &mut voice[..heard.len().min(Isolator::MAX_FRAMES)];
-            voice.copy_from_slice(&heard[..voice.len()]);
+            let frames = heard.len().min(voice.len());
+            let voice = &mut voice[..frames];
+            voice.copy_from_slice(&heard[..frames]);
             pipeline.process(voice);
+            let wanted = f32::from(!stats.silent.load(Relaxed));
+            for sample in voice.iter_mut() {
+                volume += (wanted - volume).clamp(-step, step);
+                *sample *= volume;
+            }
             cycle.play(voice);
             let took = started.elapsed().as_secs_f64();
             stats.cycles.fetch_add(1, Relaxed);
@@ -413,6 +436,21 @@ impl Engine {
             block,
             shared,
         })
+    }
+
+    /// Fades this filter in and `old` out once this one is ready. Nothing the apps play gets past the two.
+    pub fn take_over_from(&self, old: Engine) {
+        // Whatever it played before this line was the silence that it starts with.
+        self.shared.silent.store(true, Relaxed);
+        thread::sleep(WARM_UP);
+        self.shared.silent.store(false, Relaxed);
+        old.fade_out();
+    }
+
+    /// Ends without a click.
+    pub fn fade_out(self) {
+        self.shared.silent.store(true, Relaxed);
+        thread::sleep(FADE + Duration::from_millis(10));
     }
 
     /// Lets the Mac sleep if nothing has played for `seconds`. The filter resumes with the next sound.

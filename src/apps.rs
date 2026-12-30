@@ -21,9 +21,9 @@ pub struct App {
 }
 
 /// Apps that use sound, by name. This one is left out, and so are background parts of macOS.
-pub fn list() -> Vec<App> {
+pub fn list() -> hal::Result<Vec<App>> {
     let mut apps: Vec<App> = Vec::new();
-    for process in hal::processes().unwrap_or_default() {
+    for process in hal::processes()? {
         let Ok(pid) = hal::process_id(process) else {
             continue;
         };
@@ -57,7 +57,7 @@ pub fn list() -> Vec<App> {
         }
     }
     apps.sort_by_key(|app| app.name.to_lowercase());
-    apps
+    Ok(apps)
 }
 
 /// The process that `pid` works for, or `pid` itself. Activity Monitor groups processes the same way.

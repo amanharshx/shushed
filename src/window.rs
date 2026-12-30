@@ -1,12 +1,12 @@
 //! The window. It shows a `State` and nothing else: every change goes through `update`, so the window, the menu bar and
 //! the engine cannot disagree.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Sel};
-use objc2::{MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel};
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel};
 use objc2_app_kit::*;
 use objc2_foundation::{NSArray, NSEdgeInsets, NSPoint, NSRect, NSSize, NSString, ns_string};
 
@@ -128,6 +128,54 @@ impl TopDown {
     }
 }
 
+define_class!(
+    // SAFETY: NSButton may be subclassed, and this class does not implement Drop.
+    #[unsafe(super(NSButton))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = Cell<Option<bool>>]
+    /// Sends its action when the mouse presses it, and again when the mouse lets go, wherever the pointer is by then.
+    pub struct HoldButton;
+
+    impl HoldButton {
+        #[unsafe(method(mouseDown:))]
+        fn mouse_down(&self, event: &NSEvent) {
+            self.ivars().set(Some(true));
+            self.send();
+            // SAFETY: the method being replaced. It returns when the mouse button is let go.
+            let _: () = unsafe { msg_send![super(self), mouseDown: event] };
+            self.ivars().set(Some(false));
+            self.send();
+            self.ivars().set(None);
+        }
+    }
+);
+
+impl HoldButton {
+    fn new(mtm: MainThreadMarker, title: &str, target: &AnyObject, action: Sel) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(Cell::new(None));
+        // SAFETY: `init` of NSButton, on a freshly allocated object. The action takes the sender as its only argument.
+        let this: Retained<Self> = unsafe { msg_send![super(this), init] };
+        this.setTitle(&NSString::from_str(title));
+        this.setBezelStyle(NSBezelStyle::Push);
+        // SAFETY: as above.
+        unsafe {
+            this.setTarget(Some(target));
+            this.setAction(Some(action));
+        }
+        this
+    }
+
+    /// What the mouse is doing to the button. `None` if the action came from the keyboard or VoiceOver.
+    pub fn held(&self) -> Option<bool> {
+        self.ivars().get()
+    }
+
+    fn send(&self) {
+        // SAFETY: the action and the target that the button was made with.
+        unsafe { self.sendAction_to(self.action(), self.target().as_deref()) };
+    }
+}
+
 /// An app in the list.
 struct Line {
     id: String,
@@ -142,7 +190,7 @@ pub struct Dashboard {
     headline: Retained<NSTextField>,
     detail: Retained<NSTextField>,
     action: Retained<NSButton>,
-    pub compare: Retained<NSButton>,
+    compare: Retained<HoldButton>,
     modes: Retained<NSSegmentedControl>,
     background: Retained<NSSlider>,
     background_value: Retained<NSTextField>,
@@ -176,9 +224,7 @@ impl Dashboard {
         size(&detail, None, Some(34.0));
 
         let action = button(mtm, "", target, sel!(start:));
-        // Sends its action when pressed and again when let go.
-        let compare = button(mtm, "Hold to Hear the Original", target, sel!(compare:));
-        compare.sendActionOn(NSEventMask::LeftMouseDown | NSEventMask::LeftMouseUp);
+        let compare = HoldButton::new(mtm, "Hold to Hear the Original", target, sel!(compare:));
         compare.setToolTip(Some(ns_string!(
             "Everything that plays, with the music, for as long as you hold"
         )));
@@ -402,7 +448,6 @@ impl Dashboard {
         // Red stands for the voice, so "Off" is not red.
         let off = state.mode.is_none().then(NSColor::systemGrayColor);
         self.modes.setSelectedSegmentBezelColor(off.as_deref());
-        // Not while it is being dragged, or it would fight the hand.
         if (self.background.doubleValue() - f64::from(state.background)).abs() > 0.001 {
             self.background.setDoubleValue(f64::from(state.background));
         }

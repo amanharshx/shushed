@@ -24,7 +24,7 @@ use crate::hal;
 use crate::permission::{self, Permission};
 use crate::settings::{MODES, Settings};
 use crate::shortcut::{self, Shortcut};
-use crate::window::{Dashboard, Phase, Row, State, checked};
+use crate::window::{Dashboard, HoldButton, Phase, Row, State, checked};
 
 struct Parts {
     controller: Controller,
@@ -36,11 +36,9 @@ struct Parts {
     last_mode: Cell<Mode>,
     /// macOS has not been asked for permission, and neither has the user agreed to be asked.
     welcome: Cell<bool>,
-    /// Apps that played something since the launch, in that order. They keep their place when they fall silent.
+    /// The apps to list: those that played something since the launch, in that order, and those the user has left alone.
     heard: RefCell<Vec<String>>,
     comparing: Cell<bool>,
-    /// The mouse button is down on the button that compares.
-    held: Cell<bool>,
     /// Whether macOS opens the app at login. See `ask_about_login`.
     login: Arc<AtomicBool>,
     /// The last headline VoiceOver was given.
@@ -124,14 +122,10 @@ define_class!(
             self.refresh();
         }
 
-        /// Pressed with the mouse it lasts until the button is let go. From the keyboard or VoiceOver it is a switch.
+        /// Held with the mouse it lasts until the button is let go. From the keyboard or VoiceOver it is a switch.
         #[unsafe(method(compare:))]
-        fn compare(&self, _button: &NSButton) {
-            let parts = self.ivars();
-            let released = parts.held.take();
-            let pressed = !released && mouse_is_down();
-            parts.held.set(pressed);
-            self.set_comparing(pressed || !released && !parts.comparing.get());
+        fn compare(&self, button: &HoldButton) {
+            self.set_comparing(button.held().unwrap_or(!self.ivars().comparing.get()));
         }
 
         #[unsafe(method(togglePicture:))]
@@ -148,6 +142,7 @@ define_class!(
                 high if high > 0.98 => 1.0,
                 share => share,
             };
+            slider.setFloatValue(share);
             self.set_comparing(false);
             self.ivars().controller.set_background(share);
             self.change(|settings| settings.background = share);
@@ -218,11 +213,6 @@ define_class!(
             let parts = self.ivars();
             let ticks = parts.ticks.get();
             parts.ticks.set(ticks.wrapping_add(1));
-            // Let go anywhere but on the button, the mouse sends it no action.
-            if parts.held.get() && !mouse_is_down() && !self.dashboard().compare.isHighlighted() {
-                parts.held.set(false);
-                self.set_comparing(false);
-            }
             // Every second. With the window closed only now and then, to know which apps have played.
             if ticks.is_multiple_of(if self.dashboard().window.isVisible() { 4 } else { 20 }) {
                 self.list_apps();
@@ -263,9 +253,8 @@ impl App {
             self.use_shortcut(true);
         }
         // The first time, say why before macOS asks.
-        parts
-            .welcome
-            .set(permission::check() == Permission::Unknown);
+        let asks = settings.mode.is_some() && permission::check() == Permission::Unknown;
+        parts.welcome.set(asks);
         if !parts.welcome.get() {
             parts.controller.set(settings.mode);
         }
@@ -294,7 +283,7 @@ impl App {
         let app = NSApplication::sharedApplication(self.mtm());
         app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
         self.list_apps();
-        self.refresh();
+        self.dashboard().update(&self.state());
         self.dashboard().window.makeKeyAndOrderFront(None);
         self.dashboard().scope.set_running(true);
         app.activate();
@@ -303,9 +292,9 @@ impl App {
     fn set_mode(&self, mode: Option<Mode>) {
         let parts = self.ivars();
         self.set_comparing(false);
+        parts.welcome.set(false);
         if let Some(mode) = mode {
             parts.last_mode.set(mode);
-            parts.welcome.set(false);
         }
         parts.controller.set(mode);
         self.change(|settings| settings.mode = mode);
@@ -371,7 +360,7 @@ impl App {
         let mut heard = parts.heard.borrow_mut();
         let settings = parts.settings.borrow();
         let mut rows = Vec::new();
-        for app in apps::list() {
+        for app in apps::list().unwrap_or_default() {
             let filtered = !settings.left_alone.contains(&app.id);
             if (app.playing || !filtered) && !heard.contains(&app.id) {
                 heard.push(app.id.clone());
@@ -423,7 +412,8 @@ impl App {
             background: settings.background,
             apps: parts.apps.borrow().clone(),
             login: parts.login.load(Relaxed),
-            shortcut: settings.shortcut,
+            // Whether it works, not whether it is wanted: another app may have it.
+            shortcut: parts.shortcut.borrow().is_some(),
             picture: settings.picture,
             sound,
         }
@@ -638,10 +628,6 @@ fn symbol() -> Retained<NSImage> {
     image
 }
 
-fn mouse_is_down() -> bool {
-    NSEvent::pressedMouseButtons() & 1 == 1
-}
-
 /// Whether macOS opened the app because the user logged in, rather than because someone wants to see it.
 fn opened_at_login() -> bool {
     let code = |name: &[u8; 4]| u32::from_be_bytes(*name);
@@ -672,7 +658,6 @@ pub fn run(controller: Controller) {
         welcome: Cell::new(false),
         heard: RefCell::default(),
         comparing: Cell::new(false),
-        held: Cell::new(false),
         login: Arc::default(),
         spoken: RefCell::default(),
         apps: RefCell::default(),

@@ -109,9 +109,14 @@ impl Controller {
                 Err(RecvTimeoutError::Disconnected) => return,
                 Err(RecvTimeoutError::Timeout) => match &running {
                     Some(now) => {
-                        if let Err(error) = now.engine.rest_after(10.0) {
+                        let problem = if now.engine.shared.broken.load(Relaxed) {
+                            Some("the speaker model has stopped".into())
+                        } else {
+                            now.engine.rest_after(10.0).err().map(|e| e.to_string())
+                        };
+                        if let Some(problem) = problem {
                             running = None;
-                            self.report(Status::Failed(error.to_string()));
+                            self.report(Status::Failed(problem));
                         }
                         continue;
                     }
@@ -131,11 +136,18 @@ impl Controller {
                 .try_iter()
                 .for_each(|command| apply(command, &mut wanted));
             if new_output {
+                // The old output must not go on playing. Its filter still holds the apps back until there is a new one.
+                if let Some(now) = &running {
+                    let gone = !now.engine.is_on_current_output();
+                    now.engine.shared.silent.store(gone, Relaxed);
+                }
                 // Plugging in headphones reports several changes in a row, and the new device needs a moment.
                 thread::sleep(Duration::from_millis(200));
             }
             let Some(mode) = wanted else {
-                running = None;
+                if let Some(now) = running.take() {
+                    now.engine.fade_out();
+                }
                 self.report(Status::Off);
                 continue;
             };
@@ -143,13 +155,17 @@ impl Controller {
                 && now.mode == mode
                 && now.engine.is_on_current_output()
             {
-                if let Ok(left_out) = processes_of(&left_alone)
-                    && left_out != now.left_out
-                    && now.engine.leave_out(&left_out).is_ok()
-                {
-                    now.left_out = left_out;
+                now.engine.shared.silent.store(false, Relaxed);
+                match processes_of(&left_alone) {
+                    Ok(left_out) if left_out != now.left_out => {
+                        if now.engine.leave_out(&left_out).is_ok() {
+                            now.left_out = left_out;
+                            continue;
+                        }
+                        // Start a new filter with the right apps instead.
+                    }
+                    _ => continue,
                 }
-                continue;
             }
             if permission::check() == Permission::Denied {
                 running = None;
@@ -161,11 +177,15 @@ impl Controller {
             }
             match self.start_engine(mode, models, &left_alone, &mut running) {
                 Ok(shared) => self.report(Status::On(shared)),
-                Err(error) => self.report(Status::Failed(error.to_string())),
+                Err(error) => {
+                    running = None;
+                    self.report(Status::Failed(error.to_string()));
+                }
             }
         }
     }
 
+    /// Replaces the engine in `running`, if any, without letting raw sound through.
     fn start_engine(
         &self,
         mode: Mode,
@@ -173,14 +193,12 @@ impl Controller {
         left_alone: &[String],
         running: &mut Option<Running>,
     ) -> Result<Arc<Shared>, AnyError> {
-        // Loading takes a second. Until the old engine is dropped it goes on filtering, so do this first.
         let model = match mode {
-            Mode::EveryVoice => Ok(None),
-            Mode::MainSpeaker => Model::load(models).map(Some),
+            Mode::EveryVoice => None,
+            Mode::MainSpeaker => Some(Model::load(models)?),
         };
-        *running = None;
         let left_out = processes_of(left_alone)?;
-        let engine = Engine::start(model?, Source::EverythingExcept(&left_out), engine::BLOCK)?;
+        let engine = Engine::start(model, Source::EverythingExcept(&left_out), engine::BLOCK)?;
         engine
             .shared
             .set_background(f32::from_bits(self.background.load(Relaxed)));
@@ -188,6 +206,11 @@ impl Controller {
         if !engine.is_on_current_output() {
             // It changed while we were starting, perhaps before anyone was watching.
             let _ = self.commands.send(Command::OutputChanged);
+        }
+        if let Some(old) = running.take()
+            && old.engine.is_on_current_output()
+        {
+            engine.take_over_from(old.engine);
         }
         let shared = engine.shared.clone();
         *running = Some(Running {
@@ -216,7 +239,7 @@ struct Running {
 
 /// The processes that keep their own sound: those of `apps`, and this one. Without it the filter would hear itself.
 fn processes_of(apps: &[String]) -> hal::Result<Vec<hal::AudioObject>> {
-    let chosen = apps::list()
+    let chosen = apps::list()?
         .into_iter()
         .filter(|app| apps.contains(&app.id));
     let mut processes: Vec<_> = chosen.flat_map(|app| app.processes).collect();

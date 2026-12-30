@@ -35,15 +35,15 @@ fn main() {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let result = match args.as_slice() {
         ["apps"] => {
-            apps::list().iter().for_each(|app| {
+            for app in apps::list().unwrap_or_default() {
                 println!(
                     "{} {} ({}) {:?}",
                     if app.playing { "playing" } else { "quiet  " },
                     app.name,
                     app.id,
                     app.processes
-                )
-            });
+                );
+            }
             Ok(())
         }
         [] => controller::Controller::start(models())
@@ -117,7 +117,7 @@ fn clean(input: &Path, output: &Path, mode: Mode) -> Result<(), AnyError> {
     // Live, the speaker model runs beside the audio thread. A file can wait for it, so nothing is ever late.
     let mut lock = match mode {
         Mode::EveryVoice => None,
-        Mode::MainSpeaker => Some(SpeakerLock::new(Model::load(&models())?, rate)),
+        Mode::MainSpeaker => Some(SpeakerLock::patient(Model::load(&models())?, rate)),
     };
     let mut voice = Vec::with_capacity(sound.len());
     sound.resize(

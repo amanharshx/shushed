@@ -133,7 +133,7 @@ impl Scope {
         }
     }
 
-    /// Whether anything can be heard, and whether some of what plays is being held back. For VoiceOver and the status.
+    /// Whether anything can be heard, and whether some of what plays is being held back. For VoiceOver.
     pub fn summary(&self) -> (bool, bool) {
         let levels = self.ivars().levels.borrow();
         let recent = &levels[levels.len().saturating_sub(50)..];
@@ -159,7 +159,8 @@ impl Scope {
             levels.drain(..excess);
             picture.dropped.set(picture.seen.get() - levels.len());
         }
-        let passed = (time - picture.last_frame.replace(time)).clamp(0.0, 0.1);
+        // With reduced motion there can be half a second between two frames.
+        let passed = (time - picture.last_frame.replace(time)).clamp(0.0, 0.5);
         let peak = picture
             .levels
             .borrow()

@@ -106,7 +106,7 @@ pub fn run(
         sleep(Duration::from_millis(100));
         let now = shared.late.load(Relaxed);
         if now > late {
-            // Expected while it locks onto a voice. Every voice is played meanwhile.
+            // Every voice is played meanwhile.
             println!(
                 "{:5.1} s: the speaker model was late for {:.0} ms",
                 started.elapsed().as_secs_f64(),
