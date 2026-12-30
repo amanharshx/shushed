@@ -5,7 +5,10 @@
 
 use std::collections::VecDeque;
 use std::path::Path;
+use std::sync::{Mutex, PoisonError};
 
+use ort::environment::Environment;
+use ort::session::builder::GraphOptimizationLevel;
 use ort::session::{Session, SessionOutputs};
 use ort::value::{DynValue, TensorRef};
 
@@ -29,14 +32,16 @@ const FRAME: usize = MODEL_RATE / 100;
 const AUDIBLE: f32 = 0.002;
 /// How much sound to remember, in frames. A new lock replays it to the model, which takes about 20 ms per second.
 const HISTORY: usize = 1000;
-/// Choose again when the chosen voice carries less than this share of all the voice heard.
-const MINORITY: f32 = 0.3;
+/// Choose again after others have talked for this many seconds without the chosen voice.
+const ABSENT: usize = 5;
+/// The chosen voice counts as absent below this share of the energy of all voices.
+const PRESENT: f32 = 0.2;
+/// Seconds that share looks back over.
+const MEMORY: f32 = 0.3;
 /// Choose again when 3 s of voice turn up with this many times the energy of the sample in use.
 const LOUDER: f32 = 1.5;
 /// Frames that must have passed since those 3 s. Until then a louder speaker may still be fading in over another.
 const SETTLED: usize = 50;
-/// Seconds that share looks back over. Someone new who does all the talking is let through after 1.2 times as long.
-const MEMORY: f32 = 6.0;
 
 pub type Result<T> = std::result::Result<T, ort::Error>;
 
@@ -51,18 +56,32 @@ pub struct Model {
     step: Session,
 }
 
+/// ONNX Runtime allows one environment per process, so every model shares it.
+fn runtime() -> Result<Environment> {
+    static RUNTIME: Mutex<Option<Environment>> = Mutex::new(None);
+    let mut shared = RUNTIME.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(runtime) = &*shared {
+        return Ok(runtime.clone());
+    }
+    let runtime = ort::init().with_telemetry(false).build()?;
+    Ok(shared.insert(runtime).clone())
+}
+
 impl Model {
     pub fn load(folder: &Path) -> Result<Self> {
-        let runtime = ort::init().with_telemetry(false).build()?;
-        let open = |name: &str| -> Result<Session> {
+        let runtime = runtime()?;
+        let open = |name: &str, optimize: GraphOptimizationLevel| -> Result<Session> {
             Session::builder(&runtime)?
                 .with_intra_threads(1)?
                 .with_inter_threads(1)?
+                .with_optimization_level(optimize)?
                 .commit_from_file(folder.join(name))
         };
         Ok(Self {
-            enroll: open("enroll.onnx")?,
-            step: open("chunk_int8.onnx")?,
+            // The ONNX Runtime that `ort` 2.0.0-rc.15 downloads gets this model wrong when it optimises it: the voice
+            // sample then describes a slightly different voice, and a new speaker can stay muted.
+            enroll: open("enroll.onnx", GraphOptimizationLevel::Disable)?,
+            step: open("chunk_int8.onnx", GraphOptimizationLevel::Level3)?,
         })
     }
 }
@@ -70,17 +89,17 @@ impl Model {
 /// Passes every voice through until someone has talked for 3 s, then only the main speaker.
 ///
 /// The first to talk may not be the main speaker, and two people may share those 3 s. So it chooses again when a
-/// clearly louder voice turns up, and when the chosen one turns out to carry little of what is said.
+/// clearly louder voice turns up, and when the chosen one has gone and others do the talking.
 pub struct SpeakerLock {
     model: Model,
     rate: usize,
     to_model: Resampler,
     history: History,
     chosen: Option<Chosen>,
-    /// Recent energy of every voice, and of the chosen one. Both fade over `MEMORY`.
+    /// Energy of every voice just now, and of the chosen one. Both fade over `MEMORY`.
     heard: f32,
     kept: f32,
-    /// Samples received since listening began, and the latest of them that have no answer yet.
+    /// Samples given to `to_model` since it started, and the latest samples that have no answer yet.
     received: usize,
     unanswered: VecDeque<f32>,
     // Reused between calls.
@@ -98,8 +117,8 @@ struct Chosen {
     blend: f32,
     /// Energy of the voice sample it was chosen by.
     energy: f32,
-    /// Audible samples since then.
-    since: usize,
+    /// Samples of other voices since it was last heard.
+    absent: usize,
 }
 
 impl SpeakerLock {
@@ -131,7 +150,7 @@ impl SpeakerLock {
         self.history = History::default();
         self.chosen = None;
         (self.heard, self.kept) = (0.0, 0.0);
-        self.received = self.unanswered.len();
+        self.received = 0;
     }
 
     /// Adds to `out` one sample for each sample of `input`, in order. They may come up to `delay` samples late.
@@ -159,17 +178,18 @@ impl SpeakerLock {
             .stream
             .push(&mut self.model, &self.low, &mut self.voice)?;
         self.kept = self.kept * fade + energy(&self.voice);
-        if energy(&self.low) > audible * self.low.len() as f32 {
-            chosen.since += self.low.len();
-        }
         let best = self.history.loudest(HISTORY);
         if best.energy > LOUDER * chosen.energy && best.age >= SETTLED {
             return self.choose(best);
         }
-        if chosen.since > SAMPLE && self.kept < MINORITY * self.heard {
-            // The rest of the voice was someone else's, and the loudest of it lately is theirs.
-            self.kept = self.heard - self.kept;
-            return self.choose(self.history.loudest(2 * SAMPLE / FRAME));
+        if self.kept > PRESENT * self.heard {
+            chosen.absent = 0;
+        } else if energy(&self.low) > audible * self.low.len() as f32 {
+            chosen.absent += self.low.len();
+        }
+        if chosen.absent > ABSENT * MODEL_RATE {
+            // Whoever is talking now is the loudest voice of the last few seconds.
+            return self.choose(self.history.loudest(ABSENT * MODEL_RATE / FRAME));
         }
         self.answer(out);
         Ok(())
@@ -190,7 +210,7 @@ impl SpeakerLock {
             skip: answered - self.history.dropped * self.rate / 100,
             blend: 0.0,
             energy: best.energy,
-            since: 0,
+            absent: 0,
         };
         // Nothing here is due yet: `answer` runs again with the next sound.
         self.wide.clear();
@@ -510,5 +530,89 @@ mod tests {
             (6 * MODEL_RATE, 100),
             "should be exactly the loud part"
         );
+    }
+
+    /// The audio thread counts on this: an answer for every sample, in order, never later than `delay`.
+    #[test]
+    fn every_sample_is_answered_in_time_even_after_choosing_again() {
+        let rate = 48_000;
+        let model = Model::load(Path::new("models")).expect("run scripts/fetch-models.sh first");
+        let mut lock = SpeakerLock::new(model, rate);
+        let (mut sent, mut answers) = (0, Vec::new());
+        for round in 0..2 {
+            for block in tone(rate, 4.5).chunks(128) {
+                let voice: Vec<f32> = block.iter().map(|s| s * 0.1).collect();
+                lock.push(&voice, 0.005, &mut answers).unwrap();
+                sent += block.len();
+                let late = sent - answers.len();
+                assert!(late <= delay(rate), "round {round}: {late} samples late");
+            }
+            assert!(
+                lock.is_locked(),
+                "round {round}: four seconds of sound should be enough to choose"
+            );
+            lock.forget();
+        }
+    }
+
+    /// Someone reading aloud, from macOS's own voices, at a steady loudness.
+    fn reading(voice: &str, seconds: usize, level: f32) -> Vec<f32> {
+        let file = std::env::temp_dir().join(format!("vaccuum-bg-test-{voice}.wav"));
+        let text = "The harbour was quiet that morning, and nobody expected the letter to arrive before noon. "
+            .repeat(6);
+        let said = std::process::Command::new("say")
+            .args([
+                "-v",
+                voice,
+                "--file-format=WAVE",
+                "--data-format=LEF32@48000",
+                "-o",
+            ])
+            .arg(&file)
+            .arg(text)
+            .status();
+        assert!(
+            said.is_ok_and(|s| s.success()),
+            "could not read with {voice}"
+        );
+        let sound: Vec<f32> = hound::WavReader::open(&file)
+            .unwrap()
+            .samples::<f32>()
+            .map(|s| s.unwrap())
+            .collect();
+        let sound = &sound[..seconds * 48_000];
+        let loudness = (energy(sound) / sound.len() as f32).sqrt();
+        sound.iter().map(|s| s / loudness * level).collect()
+    }
+
+    /// Energy of what comes out for `span` (in seconds), as a share of what went in.
+    fn kept(sound: &[f32], span: std::ops::Range<usize>) -> f32 {
+        let mut lock = SpeakerLock::new(Model::load(Path::new("models")).unwrap(), 48_000);
+        let mut out = Vec::new();
+        for block in sound.chunks(512) {
+            lock.push(block, 0.01, &mut out).unwrap();
+        }
+        let span = span.start * 48_000..span.end * 48_000;
+        energy(&out[span.clone()]) / energy(&sound[span])
+    }
+
+    #[test]
+    fn a_new_speaker_is_let_through_once_the_first_has_gone() {
+        let mut sound = reading("Daniel", 8, 0.1);
+        sound.extend(reading("Karen", 16, 0.06));
+        assert!(kept(&sound, 5..8) > 0.5, "the first speaker was lost");
+        assert!(
+            kept(&sound, 19..23) > 0.5,
+            "the second speaker is still muted after 11 seconds"
+        );
+    }
+
+    #[test]
+    fn a_short_interruption_is_muted_and_the_main_speaker_stays() {
+        let mut sound = reading("Daniel", 10, 0.1);
+        sound.extend(reading("Karen", 3, 0.06));
+        sound.extend(reading("Daniel", 6, 0.1));
+        assert!(kept(&sound, 11..13) < 0.05, "the interruption came through");
+        assert!(kept(&sound, 14..18) > 0.5, "the main speaker was lost");
     }
 }
