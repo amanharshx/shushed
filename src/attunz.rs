@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
 use ort::environment::Environment;
-use ort::session::builder::GraphOptimizationLevel;
+use ort::session::builder::AutoDevicePolicy;
 use ort::session::{Session, SessionOutputs};
 use ort::value::{DynValue, TensorRef};
 
@@ -24,14 +24,12 @@ const BATCH: usize = 16;
 
 pub type Result<T> = std::result::Result<T, ort::Error>;
 
-/// The part that turns a voice sample into a description of the voice. Takes two seconds to load.
+/// The part that turns a voice sample into a description of the voice.
 pub struct Enroll(Session);
 
 impl Enroll {
     pub fn load(folder: &Path) -> Result<Self> {
-        // The ONNX Runtime that `ort` 2.0.0-rc.15 downloads gets this model wrong when it optimises it: the voice sample
-        // then describes a slightly different voice, and a new speaker can stay muted.
-        session(folder, "enroll.onnx", GraphOptimizationLevel::Disable).map(Self)
+        session(folder, "enroll.onnx").map(Self)
     }
 }
 
@@ -40,15 +38,17 @@ pub struct Step(Session);
 
 impl Step {
     pub fn load(folder: &Path) -> Result<Self> {
-        session(folder, "chunk_int8.onnx", GraphOptimizationLevel::All).map(Self)
+        session(folder, "chunk_int8.onnx").map(Self)
     }
 }
 
-fn session(folder: &Path, name: &str, level: GraphOptimizationLevel) -> Result<Session> {
+fn session(folder: &Path, name: &str) -> Result<Session> {
     Session::builder(&runtime()?)?
         .with_intra_threads(1)?
         .with_inter_threads(1)?
-        .with_optimization_level(level)?
+        // By itself, `ort` hands the models to Core ML. There they take seconds to load instead of 40 ms, answer half as
+        // fast, use several times the power, and the voice sample describes a slightly different voice.
+        .with_auto_device(AutoDevicePolicy::PreferCPU)?
         .commit_from_file(folder.join(name))
 }
 
