@@ -27,7 +27,7 @@ cp assets/compiled/Assets.car assets/compiled/AppIcon.icns assets/Credits.rtf "$
 
 # macOS ties the permission to the signature. With a real identity it survives rebuilds. An ad-hoc signature changes
 # every time, and macOS then has to be told again.
-identity="$(security find-identity -v -p codesigning | awk '/"Apple Development|"Developer ID Application/ { print $2; exit }')"
+identity="$(security find-identity -v -p codesigning | awk '/"Apple Development|"Developer ID Application/ { print $2; exit }' || true)"
 if [[ -z "$identity" ]]; then
   echo "No signing identity found. Signing ad hoc: macOS will ask for the audio permission after every build."
 fi

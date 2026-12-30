@@ -439,7 +439,7 @@ impl Dashboard {
         set_text(&self.detail, &detail);
         self.scope.show(state.sound.as_ref());
         let sound = match self.scope.summary() {
-            _ if state.mode.is_none() => "Off",
+            _ if state.sound.is_none() => "Nothing is filtered",
             (false, false) => "Silence",
             (true, false) => "Voice",
             (true, true) => "Voice, with other sound held back",
@@ -457,17 +457,17 @@ impl Dashboard {
             .setHidden(!state.phase.plays() || state.background == 1.0);
         self.scope.set_still(!state.picture);
         self.scope.set_welcome(state.phase == Phase::Welcome);
+        // Return presses it, unless that would interrupt what is playing.
+        let default = action.is_some() && !state.phase.plays();
+        self.action.setKeyEquivalent(if default {
+            ns_string!("\r")
+        } else {
+            ns_string!("")
+        });
         if let Some((title, selector)) = action {
             self.action.setTitle(&NSString::from_str(title));
             // SAFETY: every action takes the sender as its only argument.
             unsafe { self.action.setAction(Some(selector)) };
-            // Return presses it, unless that would interrupt what is playing.
-            let playing = state.phase.plays();
-            self.action.setKeyEquivalent(if playing {
-                ns_string!("")
-            } else {
-                ns_string!("\r")
-            });
         }
 
         if let Some(at) = MODES.iter().position(|(_, mode)| *mode == state.mode) {

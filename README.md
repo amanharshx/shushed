@@ -56,7 +56,7 @@ For the first 3 to 6 seconds of talking you hear everyone. After that, only the 
 
 - Someone new who is as loud as the main speaker is heard within a second. A quieter voice has to talk alone for up to 5 seconds first.
 - A quieter voice that fills the main speaker's short pauses counts as background and is not played.
-- After a second of silence, such as between two videos, you hear everyone again until the next main speaker is known. **Choose Speaker Again** does the same at any time.
+- After a second of silence, such as between two videos, you hear everyone again until the next main speaker is known. **Choose Speaker Again** does the same.
 
 ## How well it works
 
@@ -72,7 +72,7 @@ Measured on an M4 MacBook Air with audiobook voices mixed with music. The number
 
 Voices keeps singing and other people, because they are voices too. In Main Speaker, singing comes back when the speaker is silent for 3 to 5 seconds.
 
-Conversations are harder, because a mode that follows people can lose some of what they say. On 17 test scenes with 484 seconds of speech (interviews, quick turns, three people, someone who keeps saying "yeah", people and songs in the background), Main Speaker loses 44 seconds and Voices 25. A moment counts as lost when the voice is more than 10 dB too quiet, which also happens where louder sound covers it.
+Conversations are harder, because a mode that follows people can lose some of what they say. On 22 test scenes with 643 seconds of speech (interviews, quick turns, three people, someone who keeps saying "mm", laughter and applause, people and songs in the background), Main Speaker loses 57 seconds and Voices 36. A moment counts as lost when the voice is more than 10 dB too quiet, which also happens where louder sound covers it.
 
 | While playing | Power | Memory |
 |---|---|---|
@@ -91,7 +91,7 @@ This is what macOS counts for the app itself, over 6 seconds and without the win
 3. In Main Speaker, [VoxLock Attunz](https://huggingface.co/KTrox/VoxLock-Attunz) follows each known voice by itself. So the app can tell at any time who is talking, and whether it is someone new. The model runs on its own thread. If it has no answer in time, every voice is played, so the sound never stops.
 4. The voice is played in the same audio callback that captured it.
 
-A change of mode starts a second filter. It runs unheard until it is ready and then fades in, so no music slips through. When nothing has played for 10 seconds the callback pauses, and your Mac can sleep.
+Switching between Voices and Main Speaker starts a second filter. It runs unheard until it is ready and then fades in, so no music slips through. When nothing has played for 10 seconds the callback pauses, and your Mac can sleep.
 
 It is written in Rust. The window is AppKit, without a web view.
 

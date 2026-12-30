@@ -1,8 +1,7 @@
 //! Decides whose voice the listener hears in Main Speaker mode.
 //!
-//! It keeps the people in front: whoever talks first, and those who take turns with them. A much quieter voice is taken
-//! for background, such as singing or another table, and so is a quieter one that fills every short pause instead of
-//! taking turns.
+//! It keeps the people in front: whoever talks first, and those who take turns with them. A quieter voice that fills their
+//! short pauses instead of taking turns is background, such as singing or another table.
 //!
 //! Every voice it knows has a `Stream` that returns only that voice, so it can tell who is talking. When it is nobody it
 //! knows, everyone is heard: after a quarter of a second if the stranger is as loud as the people in front, and after up
@@ -53,11 +52,11 @@ const QUIETER: i32 = 2;
 /// What is left of the doubt after each frame of a known voice: half after 1.4 s.
 const TRUST: f32 = 0.995;
 
-/// A quieter voice is background when it fills at least `PAUSES` pauses of the voice in front within the remembered 10 s.
-/// A pause is shorter than `PAUSE_LENGTH` frames. Measured: 0 to 3 in conversations, even if one side keeps saying "mm",
-/// and up to 15 with someone in the background.
-const PAUSES: usize = 4;
-const PAUSE_LENGTH: usize = 25;
+/// A quieter voice is background when it fills at least `PAUSES` pauses of the one in front within the remembered 10 s,
+/// until it no longer fills more than one. A pause is shorter than `PAUSE_LENGTH` frames. Measured: up to 13 such pauses
+/// with someone in the background, and none in conversations, even if one side keeps saying "mm".
+const PAUSES: usize = 3;
+const PAUSE_LENGTH: usize = 30;
 /// Whoever talks alone for this many frames is heard, however quiet and whether background or not. The main speaker may
 /// have left, or someone may have turned the volume down.
 const TURN: usize = 500;
@@ -379,7 +378,7 @@ impl SpeakerLock {
             }
             let quieter = self.voices[other].level < 0.7 * self.voices[front].level;
             let voice = &mut self.voices[other];
-            let fills = voice.behind || together.pauses >= PAUSES;
+            let fills = together.pauses >= if voice.behind { 2 } else { PAUSES };
             voice.behind = quieter && fills && together.turn < TURN;
         }
     }
@@ -392,9 +391,10 @@ impl SpeakerLock {
         let pause = PAUSE * front.level.min(other.level);
         // Energy of everyone while the one in front does most of the talking, of the two together, and the length of that.
         let (mut all, mut both, mut frames) = (0.0, 0.0, 0);
-        // Who is talking, for how many frames in a row. From 30 ms on it counts, and `turn` is where that person began.
+        // Who is talking, and for how many frames in a row. Shorter than 30 ms does not count.
         let (mut talking, mut run) = (None, 0);
-        let (mut turn, mut last): (Option<(bool, usize)>, usize) = (None, start);
+        // The last frame of each, and the first of the other since then.
+        let (mut front_last, mut other_last, mut other_began) = (None, start, None);
         let mut pauses = 0;
         for at in start..end {
             let (one, two) = (front.said[at - front.first], other.said[at - other.first]);
@@ -402,12 +402,12 @@ impl SpeakerLock {
             if most < pause || one.max(two) < most {
                 continue;
             }
-            if one >= most {
+            let in_front = one >= most;
+            if in_front {
                 all += self.history.power(at);
                 both += one + two;
                 frames += 1;
             }
-            let in_front = one >= most;
             run = if talking == Some(in_front) {
                 run + 1
             } else {
@@ -417,25 +417,20 @@ impl SpeakerLock {
             if run < 3 {
                 continue;
             }
-            match turn {
-                Some((who, _)) if who == in_front => {}
-                Some((false, began)) => {
-                    // The one in front is back. If they were there before as well, that was a pause of theirs.
-                    pauses += usize::from(began > start && last - began < PAUSE_LENGTH);
-                    turn = Some((in_front, at));
-                }
-                _ => turn = Some((in_front, if turn.is_some() { at } else { start })),
+            if in_front {
+                let paused = front_last.is_some_and(|last| at - last < PAUSE_LENGTH);
+                pauses += usize::from(other_began.take().is_some() && paused);
+                front_last = Some(at);
+            } else {
+                other_began.get_or_insert(at);
+                other_last = at;
             }
-            last = at;
         }
         Together {
             // Then both models keep all of what is said. Of two people who talk at once, each keeps one.
             same: frames >= 150 && both > 1.5 * all,
             pauses,
-            turn: match turn {
-                Some((false, began)) => last - began,
-                _ => 0,
-            },
+            turn: other_began.map_or(0, |began| other_last - began),
         }
     }
 
@@ -757,6 +752,26 @@ mod tests {
                 assert!(share > 0.8, "{share} is left of {turn:?}, live: {live}");
             }
         }
+    }
+
+    /// Someone who says "mm" while listening is not background, and is heard when it is their turn.
+    #[test]
+    fn a_partner_who_keeps_nodding_along_is_heard_afterwards() {
+        let (one, two) = (reading("Daniel", 26, 0.1), reading("Karen", 18, 0.07));
+        let second = 48_000;
+        let mut sound = [&one[..6 * second], &two[..6 * second]].concat();
+        for round in 0..8 {
+            let (from, mm) = ((6 + 2 * round) * second, 6 * second + round * second / 5);
+            sound.extend(&one[from..from + 3 * second / 2]);
+            sound.extend(vec![0.0; second / 10]);
+            sound.extend(&two[mm..mm + second / 5]);
+            sound.extend(vec![0.0; second / 5]);
+        }
+        let turn = sound.len() / second;
+        sound.extend(&two[8 * second..12 * second]);
+        let heard = listen(SpeakerLock::patient(model(), 48_000), &sound);
+        let share = kept(&heard, &sound, turn + 1..turn + 3);
+        assert!(share > 0.8, "{share} is left of the partner's turn");
     }
 
     #[test]

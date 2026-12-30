@@ -203,7 +203,11 @@ impl Scope {
 
     /// Loudness as a share of the picture's height.
     fn height(&self, mean_square: f32) -> f64 {
-        let below = self.ivars().loudest.get() - decibels(mean_square);
+        let loudness = decibels(mean_square);
+        if loudness < QUIETEST {
+            return 0.0;
+        }
+        let below = self.ivars().loudest.get() - loudness;
         (1.0 - below / RANGE).clamp(0.0, 1.0).powf(1.3)
     }
 
