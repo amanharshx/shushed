@@ -122,20 +122,105 @@ pub fn device_uid(device: AudioObjectID) -> Result<Retained<NSString>> {
     }
 }
 
-fn input_streams(device: AudioObjectID) -> Result<usize> {
-    let address = address(kAudioDevicePropertyStreams, kAudioObjectPropertyScopeInput);
+/// Reads a property that is a list of audio objects.
+fn list(
+    call: &'static str,
+    object: AudioObjectID,
+    selector: u32,
+    scope: u32,
+) -> Result<Vec<AudioObjectID>> {
+    let address = address(selector, scope);
     let mut size = 0u32;
-    // SAFETY: only asks for a size.
-    check("listing input streams", unsafe {
-        AudioObjectGetPropertyDataSize(
+    // SAFETY: the first call only asks for a size, and the second writes at most that many bytes.
+    unsafe {
+        check(
+            call,
+            AudioObjectGetPropertyDataSize(
+                object,
+                NonNull::from(&address),
+                0,
+                ptr::null(),
+                NonNull::from(&mut size),
+            ),
+        )?;
+        let mut objects = vec![0; size as usize / mem::size_of::<AudioObjectID>()];
+        if objects.is_empty() {
+            return Ok(objects);
+        }
+        let into = NonNull::from(objects.as_mut_slice()).cast();
+        check(
+            call,
+            AudioObjectGetPropertyData(
+                object,
+                NonNull::from(&address),
+                0,
+                ptr::null(),
+                NonNull::from(&mut size),
+                into,
+            ),
+        )?;
+        // Some may have gone between the two calls.
+        objects.truncate(size as usize / mem::size_of::<AudioObjectID>());
+        Ok(objects)
+    }
+}
+
+fn input_streams(device: AudioObjectID) -> Result<usize> {
+    list(
+        "listing input streams",
+        device,
+        kAudioDevicePropertyStreams,
+        kAudioObjectPropertyScopeInput,
+    )
+    .map(|s| s.len())
+}
+
+pub fn device_name(device: AudioObjectID) -> Result<String> {
+    // SAFETY: documented as a CFString the caller releases.
+    unsafe {
+        let name: *mut NSString = get(
+            "reading the device name",
             device,
-            NonNull::from(&address),
-            0,
-            ptr::null(),
-            NonNull::from(&mut size),
+            kAudioObjectPropertyName,
+            kAudioObjectPropertyScopeGlobal,
+        )?;
+        Ok(Retained::from_raw(name).map_or_else(String::new, |name| name.to_string()))
+    }
+}
+
+/// Every process that macOS knows to use sound, playing or not.
+pub fn processes() -> Result<Vec<AudioObjectID>> {
+    list(
+        "listing processes",
+        kAudioObjectSystemObject as u32,
+        kAudioHardwarePropertyProcessObjectList,
+        kAudioObjectPropertyScopeGlobal,
+    )
+}
+
+pub fn process_id(process: AudioObjectID) -> Result<i32> {
+    // SAFETY: documented as a pid_t.
+    unsafe {
+        get(
+            "reading a process id",
+            process,
+            kAudioProcessPropertyPID,
+            kAudioObjectPropertyScopeGlobal,
         )
-    })?;
-    Ok(size as usize / mem::size_of::<AudioObjectID>())
+    }
+}
+
+pub fn is_playing(process: AudioObjectID) -> bool {
+    // SAFETY: documented as a UInt32.
+    unsafe {
+        get::<u32>(
+            "reading whether a process plays",
+            process,
+            kAudioProcessPropertyIsRunningOutput,
+            kAudioObjectPropertyScopeGlobal,
+        )
+    }
+    .is_ok_and(|playing| playing != 0)
 }
 
 /// The Core Audio object for a running process.
@@ -177,26 +262,33 @@ pub enum Source<'a> {
 pub struct Tap {
     id: AudioObjectID,
     uid: Retained<NSString>,
+    description: Retained<CATapDescription>,
+}
+
+// SAFETY: the description is only touched through `&mut self` or while creating the tap.
+unsafe impl Send for Tap {}
+
+fn numbers(ids: &[AudioObjectID]) -> Retained<NSArray<NSNumber>> {
+    NSArray::from_retained_slice(
+        &ids.iter()
+            .map(|id| NSNumber::new_u32(*id))
+            .collect::<Vec<_>>(),
+    )
 }
 
 impl Tap {
     pub fn new(source: Source) -> Result<Self> {
-        let list = |ids: &[AudioObjectID]| {
-            NSArray::from_retained_slice(
-                &ids.iter()
-                    .map(|id| NSNumber::new_u32(*id))
-                    .collect::<Vec<_>>(),
-            )
-        };
         let mut id = 0;
         // SAFETY: plain Objective-C calls with the argument types the class declares.
         unsafe {
             let new = CATapDescription::alloc();
             let description = match source {
                 Source::EverythingExcept(ids) => {
-                    CATapDescription::initMonoGlobalTapButExcludeProcesses(new, &list(ids))
+                    CATapDescription::initMonoGlobalTapButExcludeProcesses(new, &numbers(ids))
                 }
-                Source::Only(ids) => CATapDescription::initMonoMixdownOfProcesses(new, &list(ids)),
+                Source::Only(ids) => {
+                    CATapDescription::initMonoMixdownOfProcesses(new, &numbers(ids))
+                }
             };
             description.setPrivate(true);
             description.setMuteBehavior(CATapMuteBehavior::MutedWhenTapped);
@@ -207,8 +299,31 @@ impl Tap {
             Ok(Self {
                 id,
                 uid: description.UUID().UUIDString(),
+                description,
             })
         }
+    }
+
+    /// Changes which processes the tap was told to leave out or listen to. It goes on running.
+    pub fn set_processes(&mut self, ids: &[AudioObjectID]) -> Result<()> {
+        let address = address(
+            kAudioTapPropertyDescription,
+            kAudioObjectPropertyScopeGlobal,
+        );
+        let description = Retained::as_ptr(&self.description);
+        // SAFETY: the property takes a pointer to a CATapDescription, which macOS copies.
+        check("changing the apps to filter", unsafe {
+            self.description.setProcesses(&numbers(ids));
+            let size = mem::size_of_val(&description) as u32;
+            AudioObjectSetPropertyData(
+                self.id,
+                NonNull::from(&address),
+                0,
+                ptr::null(),
+                size,
+                NonNull::from(&description).cast(),
+            )
+        })
     }
 }
 
@@ -399,7 +514,7 @@ pub struct Playback {
     id: AudioDeviceIOProcID,
     context: *mut Context,
     device: Aggregate,
-    _taps: Vec<Tap>,
+    pub taps: Vec<Tap>,
 }
 
 // SAFETY: the context is only touched by the audio thread while running, and by `drop` after it has stopped.
@@ -417,7 +532,7 @@ impl Playback {
             id: None,
             context,
             device,
-            _taps: taps,
+            taps,
         };
         // SAFETY: `context` stays valid until `drop` has removed the callback.
         unsafe {
@@ -550,6 +665,15 @@ impl Watch {
         Self::new(
             kAudioObjectSystemObject as u32,
             kAudioHardwarePropertyDefaultOutputDevice,
+            changed,
+        )
+    }
+
+    /// Watches which processes use sound.
+    pub fn processes(changed: impl Fn() + Send + Sync + 'static) -> Self {
+        Self::new(
+            kAudioObjectSystemObject as u32,
+            kAudioHardwarePropertyProcessObjectList,
             changed,
         )
     }

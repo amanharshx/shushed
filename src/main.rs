@@ -2,18 +2,26 @@
 //!
 //! vaccuum-bg    the menu bar app
 //! vaccuum-bg clean <in.wav> <out.wav> [--main-speaker]    filter a file with the same code
+//! vaccuum-bg preview <clip.wav> <folder>    draw the window in every state to image files
 //! vaccuum-bg selftest <clip.wav> <folder> [--main-speaker] [--everything] [--block=512]
 //!               prove the live path and measure its delay. Silent if the clip starts with a second of silence.
 //!               `--block` is in samples at 48 kHz.
 
+mod app;
+mod apps;
 mod controller;
 mod engine;
 mod hal;
 mod isolate;
-mod menu;
 mod permission;
+mod preview;
+mod scope;
 mod selftest;
+mod settings;
+mod shortcut;
 mod speaker;
+mod theme;
+mod window;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -26,13 +34,26 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let result = match args.as_slice() {
+        ["apps"] => {
+            apps::list().iter().for_each(|app| {
+                println!(
+                    "{} {} ({}) {:?}",
+                    if app.playing { "playing" } else { "quiet  " },
+                    app.name,
+                    app.id,
+                    app.processes
+                )
+            });
+            Ok(())
+        }
         [] => controller::Controller::start(models())
-            .map(menu::run)
+            .map(app::run)
             .map_err(Into::into),
         ["clean", input, output] => clean(Path::new(input), Path::new(output), Mode::EveryVoice),
         ["clean", input, output, "--main-speaker"] => {
             clean(Path::new(input), Path::new(output), Mode::MainSpeaker)
         }
+        ["preview", clip, folder] => preview::run(Path::new(clip), Path::new(folder)),
         ["selftest", clip, folder, options @ ..] => {
             let mode = if options.contains(&"--main-speaker") {
                 Mode::MainSpeaker

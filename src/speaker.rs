@@ -6,6 +6,7 @@
 use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
+use std::thread::JoinHandle;
 
 use ort::environment::Environment;
 use ort::session::builder::GraphOptimizationLevel;
@@ -52,8 +53,30 @@ pub fn delay(rate: usize) -> usize {
 }
 
 pub struct Model {
-    enroll: Session,
+    enroll: Enroll,
     step: Session,
+}
+
+/// The model that turns a voice sample into what `step` needs to know. It takes two seconds to load, but is only needed
+/// once someone has talked for three.
+enum Enroll {
+    Loading(Option<JoinHandle<Result<Session>>>),
+    Ready(Session),
+}
+
+impl Enroll {
+    fn get(&mut self) -> Result<&mut Session> {
+        if let Self::Loading(thread) = self {
+            let loaded = thread.take().and_then(|thread| thread.join().ok());
+            *self = Self::Ready(
+                loaded.unwrap_or_else(|| Err(ort::Error::new("the speaker model did not load")))?,
+            );
+        }
+        match self {
+            Self::Ready(session) => Ok(session),
+            Self::Loading(_) => Err(ort::Error::new("the speaker model did not load")),
+        }
+    }
 }
 
 /// ONNX Runtime allows one environment per process, so every model shares it.
@@ -70,18 +93,27 @@ fn runtime() -> Result<Environment> {
 impl Model {
     pub fn load(folder: &Path) -> Result<Self> {
         let runtime = runtime()?;
-        let open = |name: &str, optimize: GraphOptimizationLevel| -> Result<Session> {
+        let step = Session::builder(&runtime)?
+            .with_intra_threads(1)?
+            .with_inter_threads(1)?
+            .commit_from_file(folder.join("chunk_int8.onnx"))?;
+        let enroll = folder.join("enroll.onnx");
+        if !enroll.is_file() {
+            return Err(ort::Error::new("the speaker model is missing"));
+        }
+        // The ONNX Runtime that `ort` 2.0.0-rc.15 downloads gets this model wrong when it optimises it: the voice sample
+        // then describes a slightly different voice, and a new speaker can stay muted.
+        let runtime = runtime.clone();
+        let loading = std::thread::spawn(move || {
             Session::builder(&runtime)?
                 .with_intra_threads(1)?
                 .with_inter_threads(1)?
-                .with_optimization_level(optimize)?
-                .commit_from_file(folder.join(name))
-        };
+                .with_optimization_level(GraphOptimizationLevel::Disable)?
+                .commit_from_file(enroll)
+        });
         Ok(Self {
-            // The ONNX Runtime that `ort` 2.0.0-rc.15 downloads gets this model wrong when it optimises it: the voice
-            // sample then describes a slightly different voice, and a new speaker can stay muted.
-            enroll: open("enroll.onnx", GraphOptimizationLevel::Disable)?,
-            step: open("chunk_int8.onnx", GraphOptimizationLevel::Level3)?,
+            enroll: Enroll::Loading(Some(loading)),
+            step,
         })
     }
 }
@@ -321,6 +353,7 @@ impl Stream {
     fn new(model: &mut Model, sample: &[f32]) -> Result<Self> {
         let mut outputs = model
             .enroll
+            .get()?
             .run(ort::inputs!["enroll" => TensorRef::from_array_view(([1, SAMPLE], sample))?])?;
         let mut take = |name: &str| {
             outputs

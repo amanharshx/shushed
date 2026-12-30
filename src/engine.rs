@@ -1,7 +1,10 @@
 //! The live path: what apps are playing, the voice in it, the speakers. All in one audio callback.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{
+    AtomicBool, AtomicU32, AtomicU64, AtomicUsize,
+    Ordering::{Acquire, Relaxed, Release},
+};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
@@ -19,9 +22,61 @@ pub enum Mode {
     MainSpeaker,
 }
 
-/// What the audio thread, the speaker model's thread and the menu tell each other.
+/// Loudness of 10 ms of sound, as the mean square of its samples.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Level {
+    pub everything: f32,
+    /// What is left of it for the listener.
+    pub heard: f32,
+}
+
+/// The latest loudness readings. The audio thread writes and never waits; anyone may read.
+pub struct Levels {
+    cells: Box<[AtomicU64]>,
+    written: AtomicUsize,
+}
+
+impl Default for Levels {
+    fn default() -> Self {
+        Self {
+            cells: (0..Self::KEPT).map(|_| AtomicU64::new(0)).collect(),
+            written: AtomicUsize::new(0),
+        }
+    }
+}
+
+impl Levels {
+    /// Just over ten seconds.
+    const KEPT: usize = 1024;
+
+    fn push(&self, level: Level) {
+        let at = self.written.load(Relaxed);
+        let both = u64::from(level.everything.to_bits()) << 32 | u64::from(level.heard.to_bits());
+        self.cells[at % Self::KEPT].store(both, Relaxed);
+        self.written.store(at + 1, Release);
+    }
+
+    /// Adds the readings after the first `seen` to `into`, and returns how many there have been in all.
+    pub fn since(&self, seen: usize, into: &mut Vec<Level>) -> usize {
+        let written = self.written.load(Acquire);
+        // Stay clear of the cell that may be overwritten while we read.
+        for at in seen.max(written.saturating_sub(Self::KEPT - 1))..written {
+            let both = self.cells[at % Self::KEPT].load(Relaxed);
+            into.push(Level {
+                everything: f32::from_bits((both >> 32) as u32),
+                heard: f32::from_bits(both as u32),
+            });
+        }
+        written
+    }
+}
+
+/// What the audio thread, the speaker model's thread and the window tell each other.
 #[derive(Default)]
 pub struct Shared {
+    pub levels: Levels,
+    /// How much of everything else to leave in, from 0 (only the voice) to 1 (untouched), as the bits of an f32.
+    background: AtomicU32,
     /// The speaker lock has chosen a voice.
     pub locked: AtomicBool,
     /// Asks the speaker lock to choose again.
@@ -51,6 +106,16 @@ pub struct Pipeline {
     silent: usize,
     /// Mean square of the sound over the last 0.1 s.
     power: f32,
+    /// Everything that played, held back until its voice is ready, so that the two can be mixed and compared.
+    original: Vec<f32>,
+    at: usize,
+    /// The block being processed, as it came in.
+    incoming: Vec<f32>,
+    /// Share of the original in the output just now. Moves to `Shared::background` without a jump.
+    background: f32,
+    /// Sums of squares for the next `Level`, and how many samples are in them.
+    level: Level,
+    counted: usize,
     pub delay: usize,
     shared: Arc<Shared>,
 }
@@ -58,6 +123,11 @@ pub struct Pipeline {
 impl Shared {
     pub fn loudness(&self) -> f32 {
         f32::from_bits(self.loudness.load(Relaxed))
+    }
+
+    pub fn set_background(&self, share: f32) {
+        self.background
+            .store(share.clamp(0.0, 1.0).to_bits(), Relaxed);
     }
 }
 
@@ -84,6 +154,12 @@ impl Pipeline {
             rate,
             silent: 0,
             power: 0.0,
+            original: vec![0.0; delay],
+            incoming: vec![0.0; Isolator::MAX_FRAMES],
+            at: 0,
+            background: 0.0,
+            level: Level::default(),
+            counted: 0,
             delay,
             shared,
         })
@@ -106,6 +182,7 @@ impl Pipeline {
                     self.shared.loudness.store(0, Relaxed);
                     self.power = 0.0;
                 }
+                block.iter().for_each(|_| self.note(0.0, 0.0));
                 continue;
             }
             let seconds = block.len() as f32 / self.rate as f32;
@@ -115,11 +192,40 @@ impl Pipeline {
             self.shared
                 .loudness
                 .store(self.power.max(fading).to_bits(), Relaxed);
+            self.incoming[..block.len()].copy_from_slice(block);
             // On failure `block` keeps the original sound, which beats silence.
             let _ = self.isolator.process(block, &mut self.scratch);
             if let Some(speaker) = &mut self.speaker {
                 speaker.process(block);
             }
+            self.mix(block);
+        }
+    }
+
+    /// Puts the chosen share of the original back in, and notes how loud both are.
+    fn mix(&mut self, voice: &mut [f32]) {
+        let wanted = f32::from_bits(self.shared.background.load(Relaxed));
+        let step = 1.0 / (self.rate as f32 * 0.05);
+        for (index, sample) in voice.iter_mut().enumerate() {
+            let original = std::mem::replace(&mut self.original[self.at], self.incoming[index]);
+            self.at = (self.at + 1) % self.delay;
+            self.background += (wanted - self.background).clamp(-step, step);
+            *sample += (original - *sample) * self.background;
+            self.note(original, *sample);
+        }
+    }
+
+    fn note(&mut self, original: f32, heard: f32) {
+        self.level.everything += original * original;
+        self.level.heard += heard * heard;
+        self.counted += 1;
+        if self.counted == self.rate / 100 {
+            let samples = self.counted as f32;
+            self.shared.levels.push(Level {
+                everything: self.level.everything / samples,
+                heard: self.level.heard / samples,
+            });
+            (self.level, self.counted) = (Level::default(), 0);
         }
     }
 }
@@ -318,8 +424,83 @@ impl Engine {
         self.playback.wait_for_sound()
     }
 
+    /// Changes which processes keep their own sound, without a break in the others.
+    pub fn leave_out(&mut self, processes: &[hal::AudioObject]) -> hal::Result<()> {
+        self.playback.taps[0].set_processes(processes)
+    }
+
     /// Whether this is still the output that apps play to, at the rate it was started with.
     pub fn is_on_current_output(&self) -> bool {
         hal::default_output() == Ok(self.output) && hal::sample_rate(self.output) == Ok(self.rate)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Music-like sound: a chord that is not a voice, so the filter takes most of it out.
+    fn chord(samples: usize) -> Vec<f32> {
+        let note =
+            |hertz: f64, at: usize| (at as f64 * hertz * std::f64::consts::TAU / 48_000.0).sin();
+        (0..samples)
+            .map(|at| (0.05 * (note(110.0, at) + note(277.2, at) + note(1318.5, at))) as f32)
+            .collect()
+    }
+
+    fn play(background: f32, seconds: usize) -> (Vec<f32>, Vec<f32>, usize, Arc<Shared>) {
+        let shared = Arc::new(Shared::default());
+        shared.set_background(background);
+        let mut pipeline = Pipeline::new(48_000.0, 128, None, shared.clone()).unwrap();
+        let original = chord(seconds * 48_000);
+        let mut heard = original.clone();
+        heard
+            .chunks_mut(128)
+            .for_each(|block| pipeline.process(block));
+        (original, heard, pipeline.delay, shared)
+    }
+
+    #[test]
+    fn with_all_the_background_left_in_the_sound_is_untouched_but_late() {
+        let (original, heard, delay, _) = play(1.0, 2);
+        let settled = 24_000;
+        let worst = (settled..heard.len())
+            .map(|at| (heard[at] - original[at - delay]).abs())
+            .fold(0.0, f32::max);
+        assert!(worst < 1e-6, "off by {worst}");
+    }
+
+    #[test]
+    fn levels_show_what_plays_and_what_is_left_of_it() {
+        let (_, _, _, shared) = play(0.0, 3);
+        let mut levels = Vec::new();
+        let seen = shared.levels.since(0, &mut levels);
+        assert_eq!((seen, levels.len()), (300, 300), "one reading every 10 ms");
+        let last = &levels[200..];
+        let (everything, heard) = last
+            .iter()
+            .fold((0.0, 0.0), |sum, l| (sum.0 + l.everything, sum.1 + l.heard));
+        assert!(everything / 100.0 > 0.003, "the chord should show");
+        assert!(
+            heard < everything * 0.05,
+            "most of the chord should be gone"
+        );
+        assert_eq!(shared.levels.since(seen, &mut levels), 300, "nothing new");
+        assert_eq!(levels.len(), 300);
+    }
+
+    #[test]
+    fn a_reader_that_was_away_gets_the_latest_readings() {
+        let levels = Levels::default();
+        (0..3000).for_each(|n| {
+            levels.push(Level {
+                everything: n as f32,
+                heard: 0.0,
+            })
+        });
+        let mut read = Vec::new();
+        assert_eq!(levels.since(10, &mut read), 3000);
+        assert_eq!(read.len(), Levels::KEPT - 1);
+        assert_eq!(read.last().unwrap().everything, 2999.0);
     }
 }

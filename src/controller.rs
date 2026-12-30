@@ -1,12 +1,13 @@
-//! Starts, stops and restarts the engine on a thread of its own, so that the menu never waits for Core Audio.
+//! Starts, stops and restarts the engine on a thread of its own, so that the window never waits for Core Audio.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering::Relaxed;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
+use crate::apps;
 use crate::engine::{self, AnyError, Engine, Mode, Shared};
 use crate::hal::{self, Source, Watch};
 use crate::permission::{self, Permission};
@@ -15,6 +16,10 @@ use crate::speaker::Model;
 enum Command {
     /// The mode to run in, or `None` for off.
     Set(Option<Mode>),
+    /// Bundle identifiers of the apps that keep their own sound.
+    LeaveAlone(Vec<String>),
+    /// A process started or stopped using sound.
+    AppsChanged,
     OutputChanged,
 }
 
@@ -32,6 +37,8 @@ pub enum Status {
 pub struct Controller {
     commands: Sender<Command>,
     status: Arc<Mutex<Status>>,
+    /// See `Shared::set_background`. Kept here for the engines still to come.
+    background: Arc<AtomicU32>,
 }
 
 impl Controller {
@@ -40,6 +47,7 @@ impl Controller {
         let this = Self {
             commands,
             status: Arc::new(Mutex::new(Status::Off)),
+            background: Arc::default(),
         };
         let worker = this.clone();
         thread::Builder::new()
@@ -50,6 +58,18 @@ impl Controller {
 
     pub fn set(&self, mode: Option<Mode>) {
         let _ = self.commands.send(Command::Set(mode));
+    }
+
+    pub fn leave_alone(&self, apps: &[String]) {
+        let _ = self.commands.send(Command::LeaveAlone(apps.to_vec()));
+    }
+
+    /// How much of everything else to leave in, from 0 to 1.
+    pub fn set_background(&self, share: f32) {
+        self.background.store(share.to_bits(), Relaxed);
+        if let Status::On(shared) = self.status() {
+            shared.set_background(share);
+        }
     }
 
     pub fn status(&self) -> Status {
@@ -72,13 +92,17 @@ impl Controller {
 
     fn run(&self, queue: &Receiver<Command>, models: &Path) {
         let mut wanted = None;
+        let mut left_alone = Vec::new();
         let mut running: Option<Running> = None;
         // Watched for as long as the app runs, so that no change is missed while an engine starts or after one failed.
-        let _default = Watch::default_output(self.on_output_change());
+        let _default = Watch::default_output(self.sends(|| Command::OutputChanged));
+        let _apps = Watch::processes(self.sends(|| Command::AppsChanged));
         loop {
             let mut new_output = false;
             let mut apply = |command, wanted: &mut Option<Mode>| match command {
                 Command::Set(mode) => *wanted = mode,
+                Command::LeaveAlone(apps) => left_alone = apps,
+                Command::AppsChanged => {}
                 Command::OutputChanged => new_output = true,
             };
             match queue.recv_timeout(Duration::from_secs(1)) {
@@ -115,10 +139,16 @@ impl Controller {
                 self.report(Status::Off);
                 continue;
             };
-            if running
-                .as_ref()
-                .is_some_and(|now| now.mode == mode && now.engine.is_on_current_output())
+            if let Some(now) = &mut running
+                && now.mode == mode
+                && now.engine.is_on_current_output()
             {
+                if let Ok(left_out) = processes_of(&left_alone)
+                    && left_out != now.left_out
+                    && now.engine.leave_out(&left_out).is_ok()
+                {
+                    now.left_out = left_out;
+                }
                 continue;
             }
             if permission::check() == Permission::Denied {
@@ -126,8 +156,10 @@ impl Controller {
                 self.report(Status::NotAllowed);
                 continue;
             }
-            self.report(Status::Starting);
-            match self.start_engine(mode, models, &mut running) {
+            if running.is_none() {
+                self.report(Status::Starting);
+            }
+            match self.start_engine(mode, models, &left_alone, &mut running) {
                 Ok(shared) => self.report(Status::On(shared)),
                 Err(error) => self.report(Status::Failed(error.to_string())),
             }
@@ -138,6 +170,7 @@ impl Controller {
         &self,
         mode: Mode,
         models: &Path,
+        left_alone: &[String],
         running: &mut Option<Running>,
     ) -> Result<Arc<Shared>, AnyError> {
         // Loading takes a second. Until the old engine is dropped it goes on filtering, so do this first.
@@ -146,13 +179,12 @@ impl Controller {
             Mode::MainSpeaker => Model::load(models).map(Some),
         };
         *running = None;
-        let ourselves = hal::process(std::process::id() as i32)?;
-        let engine = Engine::start(
-            model?,
-            Source::EverythingExcept(&[ourselves]),
-            engine::BLOCK,
-        )?;
-        let rate = Watch::sample_rate(engine.output, self.on_output_change());
+        let left_out = processes_of(left_alone)?;
+        let engine = Engine::start(model?, Source::EverythingExcept(&left_out), engine::BLOCK)?;
+        engine
+            .shared
+            .set_background(f32::from_bits(self.background.load(Relaxed)));
+        let rate = Watch::sample_rate(engine.output, self.sends(|| Command::OutputChanged));
         if !engine.is_on_current_output() {
             // It changed while we were starting, perhaps before anyone was watching.
             let _ = self.commands.send(Command::OutputChanged);
@@ -161,15 +193,16 @@ impl Controller {
         *running = Some(Running {
             engine,
             mode,
+            left_out,
             _rate: rate,
         });
         Ok(shared)
     }
 
-    fn on_output_change(&self) -> impl Fn() + Send + Sync + 'static {
+    fn sends(&self, command: fn() -> Command) -> impl Fn() + Send + Sync + 'static {
         let commands = self.commands.clone();
         move || {
-            let _ = commands.send(Command::OutputChanged);
+            let _ = commands.send(command());
         }
     }
 }
@@ -177,5 +210,17 @@ impl Controller {
 struct Running {
     engine: Engine,
     mode: Mode,
+    left_out: Vec<hal::AudioObject>,
     _rate: Watch,
+}
+
+/// The processes that keep their own sound: those of `apps`, and this one. Without it the filter would hear itself.
+fn processes_of(apps: &[String]) -> hal::Result<Vec<hal::AudioObject>> {
+    let chosen = apps::list()
+        .into_iter()
+        .filter(|app| apps.contains(&app.id));
+    let mut processes: Vec<_> = chosen.flat_map(|app| app.processes).collect();
+    processes.push(hal::process(std::process::id() as i32)?);
+    processes.sort_unstable();
+    Ok(processes)
 }
