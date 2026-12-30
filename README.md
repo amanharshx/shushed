@@ -80,7 +80,7 @@ Conversations are harder, because a mode that follows people can lose some of wh
 | Main Speaker, one person | 0.7 W | 210 MB |
 | Main Speaker, two people | 1.6 W | 225 MB |
 
-This is what macOS counts for the app itself, over 6 seconds and without the window, which adds about 20 MB.
+This is what macOS counts for the app itself, over 6 seconds and without the window. The window adds about 20 MB, and 0.04 W while you can see it.
 
 **Not tested yet:** Bluetooth headphones, plugging headphones in or out while it runs, sleep and wake, and live sound on any Mac other than an M4 MacBook Air with macOS 27. The tests also pass on macOS 15.
 
