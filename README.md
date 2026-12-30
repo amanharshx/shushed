@@ -26,7 +26,7 @@ You need a Mac with Apple silicon (M1 or later) and macOS 14.4 or later.
 1. Download `Vaccuum-BG.zip` from the [latest release](https://github.com/amanharshx/vaccuum-bg/releases/latest), open it, and drag **Vaccuum BG** to Applications.
 2. Open the app. Apple has not checked it, so macOS refuses the first time. Press **Done**.
 3. In System Settings, go to **Privacy & Security**, scroll down to **Security**, and press **Open Anyway**.
-4. Press **Continue** in the window, and allow the app to record system audio.
+4. Press **Continue** in the window, and allow the app to record system audio. If you pressed **Don't Allow**, the window shows you where to change that.
 
 ### Build it yourself
 
@@ -51,7 +51,7 @@ The first build also downloads the speaker model (32 MB). If your Mac has no sig
 
 People usually notice when sound is more than 125 ms late, so the voice still matches the lips.
 
-- **Background** leaves some of the music in, if you like.
+- The **Background** slider leaves some of the music in, if you like.
 - **Apps** lists what has been playing. Switch an app off there and it keeps its own sound.
 - **Hold to Hear the Original** brings everything back for as long as you hold it.
 - **⌃⌘V** turns the filter on and off from any app.
@@ -61,7 +61,7 @@ People usually notice when sound is more than 125 ms late, so the voice still ma
 
 For the first 3 to 6 seconds of talking you hear everyone. After that, only the people in front, up to two at a time:
 
-- Someone new who is as loud as the main speaker is heard within a second. A quieter voice has to talk alone for up to 5 seconds first.
+- Someone new who is as loud as the main speaker is heard within a second. A quieter voice has to talk alone for about 5 seconds first.
 - A quieter voice that fills the main speaker's short pauses counts as background and is not played.
 - After a pause you hear everyone until someone the app knows has talked for two thirds of a second. In a new video that takes the first few seconds again. **Choose Speaker Again** forgets everyone.
 
@@ -87,11 +87,10 @@ Conversations are harder, because a mode that follows people can lose some of wh
 
 | While playing | Power | Memory |
 |---|---|---|
-| Voices | 0.04 W | 20 MB |
-| Main Speaker, one person | 0.5 to 0.8 W | 200 to 250 MB |
-| Main Speaker, two people | 1.6 to 1.7 W | 225 to 290 MB |
+| Voices | too little to measure | 20 MB |
+| Main Speaker | about 1 W | 165 MB |
 
-This is what macOS counts for the app itself, over 6 seconds and without the window. The window adds about 20 MB, and 0.04 W while you can see it.
+Power is how much more the whole processor uses than without the app, read from its own sensor in random turns with and without it. The Mac was in use meanwhile, so this is good to about half a watt. By macOS's own count, Voices uses 0.04 W, and the window as much again while you can see it.
 
 All of this was measured on an M4 MacBook Air with macOS 27. The app also passes a full trial on virtual Macs with macOS 15 and 26. There it follows a change of the sound output in under a second, and recovers by itself when macOS restarts its audio service.
 
