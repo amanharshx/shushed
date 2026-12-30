@@ -293,6 +293,15 @@ impl SpeakerLock {
         (self.heard, self.doubt) = (0.0, 0.0);
     }
 
+    /// After a pause anyone may talk, for example in another video. So everyone is heard until a known voice has talked for
+    /// two thirds of a second.
+    pub fn expect_anyone(&mut self) {
+        self.doubt = 0.7;
+        self.stranger.clear();
+        self.heard = 0.0;
+        self.voices.iter_mut().for_each(|voice| voice.now = 0.0);
+    }
+
     /// Adds to `out` one sample for each sample of `input`, in order. They may come up to `delay` samples late. The input
     /// must be shorter than the 10 s that are remembered.
     /// `loudness` is the mean square of everything playing, before the voices were isolated.
@@ -750,6 +759,33 @@ mod tests {
             for turn in [1..12, 13..19, 19..22, 22..25, 25..28, 28..31] {
                 let share = kept(&heard, &sound, turn.clone());
                 assert!(share > 0.8, "{share} is left of {turn:?}, live: {live}");
+            }
+        }
+    }
+
+    /// The same video goes on after a pause, or another one starts.
+    #[test]
+    fn after_a_pause_a_known_voice_is_followed_at_once_and_a_new_one_is_heard_from_the_start() {
+        let (one, two) = (reading("Daniel", 14, 0.1), reading("Karen", 5, 0.1));
+        let second = 48_000;
+        for (next, known) in [(&one[9 * second..], true), (&two[..], false)] {
+            let mut lock = SpeakerLock::patient(model(), 48_000);
+            let mut heard = Vec::new();
+            let mut play = |lock: &mut SpeakerLock, sound: &[f32]| {
+                for block in sound.chunks(512) {
+                    lock.push(block, 0.01, &mut heard).unwrap();
+                }
+            };
+            play(&mut lock, &one[..9 * second]);
+            assert!(lock.is_locked());
+            lock.expect_anyone();
+            play(&mut lock, &next[..second]);
+            assert_eq!(lock.is_locked(), known, "after one second");
+            play(&mut lock, &next[second..5 * second]);
+            let sound = [&one[..9 * second], &next[..5 * second]].concat();
+            for span in [9..10, 10..13] {
+                let share = kept(&heard, &sound, span.clone());
+                assert!(share > 0.8, "{share} is left of {span:?}, known: {known}");
             }
         }
     }

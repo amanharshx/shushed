@@ -130,8 +130,8 @@ fn clean(input: &Path, output: &Path, mode: Mode) -> Result<(), AnyError> {
         pipeline.process(block);
         match &mut lock {
             Some(lock) => {
-                if shared.forget.swap(false, Relaxed) {
-                    lock.forget();
+                if shared.paused.swap(false, Relaxed) {
+                    lock.expect_anyone();
                 }
                 lock.push(block, shared.loudness(), &mut voice)?;
             }

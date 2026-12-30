@@ -83,6 +83,8 @@ pub struct Shared {
     pub locked: AtomicBool,
     /// Asks the speaker lock to choose again.
     pub forget: AtomicBool,
+    /// Nothing has played for a second. What comes next may be another video.
+    pub paused: AtomicBool,
     /// The speaker model has stopped, so every voice plays from now on.
     pub broken: AtomicBool,
     stop: AtomicBool,
@@ -183,7 +185,7 @@ impl Pipeline {
                 // Nothing is playing. Everything still in the models has come out by now, so they can rest.
                 if was_silent < self.rate {
                     // The next video may have another speaker, and another volume.
-                    self.shared.forget.store(true, Relaxed);
+                    self.shared.paused.store(true, Relaxed);
                     self.shared.loudness.store(0, Relaxed);
                     self.power = 0.0;
                 }
@@ -274,6 +276,9 @@ impl SpeakerThread {
                     thread::park(); // until the next callback
                     if state.forget.swap(false, Relaxed) {
                         lock.forget();
+                    }
+                    if state.paused.swap(false, Relaxed) {
+                        lock.expect_anyone();
                     }
                     let Ok(chunk) = sound.read_chunk(sound.slots()) else {
                         continue;
@@ -548,9 +553,9 @@ mod tests {
         play(chord(48_000));
         assert!(shared.loudness() > 0.001);
         play(vec![0.0; 47_872]);
-        assert!(!shared.forget.load(Relaxed), "a pause is not a new video");
+        assert!(!shared.paused.load(Relaxed), "a breath is not a pause");
         play(vec![0.0; 128]);
-        assert!(shared.forget.load(Relaxed), "the old speaker would stay");
+        assert!(shared.paused.load(Relaxed), "a new speaker would be muted");
         assert_eq!(shared.loudness(), 0.0);
     }
 

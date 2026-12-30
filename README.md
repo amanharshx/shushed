@@ -56,7 +56,7 @@ For the first 3 to 6 seconds of talking you hear everyone. After that, only the 
 
 - Someone new who is as loud as the main speaker is heard within a second. A quieter voice has to talk alone for up to 5 seconds first.
 - A quieter voice that fills the main speaker's short pauses counts as background and is not played.
-- After a second of silence, such as between two videos, you hear everyone again until the next main speaker is known. **Choose Speaker Again** does the same.
+- After a pause you hear everyone until someone the app knows has talked for about a second. In a new video that takes the first few seconds again. **Choose Speaker Again** forgets everyone.
 
 ## How well it works
 
@@ -72,7 +72,7 @@ Measured on an M4 MacBook Air with audiobook voices mixed with music. The number
 
 Voices keeps singing and other people, because they are voices too. In Main Speaker, singing comes back when the speaker is silent for 3 to 5 seconds.
 
-Conversations are harder, because a mode that follows people can lose some of what they say. On 22 test scenes with 643 seconds of speech (interviews, quick turns, three people, someone who keeps saying "mm", laughter and applause, people and songs in the background), Main Speaker loses 57 seconds and Voices 36. A moment counts as lost when the voice is more than 10 dB too quiet, which also happens where louder sound covers it.
+Conversations are harder, because a mode that follows people can lose some of what they say. On 23 test scenes with 660 seconds of speech (interviews, quick turns, three people, someone who keeps saying "mm", laughter and applause, people and songs in the background), Main Speaker loses 60 seconds and Voices 39. A moment counts as lost when the voice is more than 10 dB too quiet, which also happens where louder sound covers it.
 
 | While playing | Power | Memory |
 |---|---|---|
