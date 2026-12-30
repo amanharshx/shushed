@@ -87,9 +87,9 @@ Conversations are harder, because a mode that follows people can lose some of wh
 
 | While playing | Power | Memory |
 |---|---|---|
-| Voices | 0.04 W | 17 MB |
-| Main Speaker, one person | 0.7 W | 210 MB |
-| Main Speaker, two people | 1.6 W | 225 MB |
+| Voices | 0.04 W | 20 MB |
+| Main Speaker, one person | 0.5 to 0.8 W | 200 to 250 MB |
+| Main Speaker, two people | 1.6 to 1.7 W | 225 to 290 MB |
 
 This is what macOS counts for the app itself, over 6 seconds and without the window. The window adds about 20 MB, and 0.04 W while you can see it.
 
