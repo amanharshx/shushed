@@ -1,6 +1,5 @@
 //! The live path: what apps are playing, the voice in it, the speakers. All in one audio callback.
 
-use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::thread::{self, JoinHandle};
@@ -102,7 +101,10 @@ impl Pipeline {
             if self.silent >= self.rate {
                 // Nothing is playing. Everything still in the models has come out by now, so they can rest.
                 if was_silent < self.rate {
-                    self.shared.forget.store(true, Relaxed); // the next video may have another speaker
+                    // The next video may have another speaker, and another volume.
+                    self.shared.forget.store(true, Relaxed);
+                    self.shared.loudness.store(0, Relaxed);
+                    self.power = 0.0;
                 }
                 continue;
             }
@@ -266,8 +268,8 @@ pub struct Engine {
 }
 
 impl Engine {
-    /// `models` is the folder with the speaker model, needed only for `Mode::MainSpeaker`.
-    pub fn start(mode: Mode, models: &Path, source: Source, block: f64) -> Result<Self, AnyError> {
+    /// With a speaker model it plays only the main speaker, without one every voice.
+    pub fn start(model: Option<Model>, source: Source, block: f64) -> Result<Self, AnyError> {
         let output = hal::default_output()?;
         let rate = hal::sample_rate(output)?;
         let tap = Tap::new(source)?;
@@ -275,10 +277,6 @@ impl Engine {
         device.set_buffer_frames((rate * block).round() as u32)?;
         let block = device.buffer_frames()? as usize;
         let shared = Arc::new(Shared::default());
-        let model = match mode {
-            Mode::EveryVoice => None,
-            Mode::MainSpeaker => Some(Model::load(models)?),
-        };
         let mut pipeline = Pipeline::new(rate, block, model, shared.clone())?;
         let delay = pipeline.delay;
         let mut voice = vec![0.0f32; Isolator::MAX_FRAMES];
@@ -318,5 +316,10 @@ impl Engine {
         }
         self.shared.silence.store(0, Relaxed);
         self.playback.wait_for_sound()
+    }
+
+    /// Whether this is still the output that apps play to, at the rate it was started with.
+    pub fn is_on_current_output(&self) -> bool {
+        hal::default_output() == Ok(self.output) && hal::sample_rate(self.output) == Ok(self.rate)
     }
 }

@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use crate::engine::{AnyError, Engine, Mode};
 use crate::hal::{self, Aggregate, Playback, Source, Tap};
 use crate::permission::{self, Permission};
+use crate::speaker::Model;
 
 /// Stops `afplay` however the test ends.
 struct Player(std::process::Child);
@@ -39,6 +40,10 @@ pub fn run(
     if permission == Permission::Denied {
         return Err("macOS does not let this app hear other apps".into());
     }
+    let model = match mode {
+        Mode::EveryVoice => None,
+        Mode::MainSpeaker => Some(Model::load(models)?),
+    };
     let wav = hound::WavReader::open(clip)?;
     let seconds = f64::from(wav.duration()) / f64::from(wav.spec().sample_rate);
     let player = Player(Command::new("/usr/bin/afplay").arg(clip).spawn()?);
@@ -89,7 +94,7 @@ pub fn run(
     } else {
         Source::Only(&[playing])
     };
-    let engine = Engine::start(mode, models, source, block)?;
+    let engine = Engine::start(model, source, block)?;
     println!(
         "rate {rate}, callback of {} samples ({:.1} ms)",
         engine.block,

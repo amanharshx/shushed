@@ -9,8 +9,4 @@ curl -fL --retry 2 -o models/enroll.onnx "$from/onnx/voxlock_attunz_a50/enroll.o
 curl -fL --retry 2 -o models/chunk_int8.onnx "$from/onnx/voxlock_attunz_a50/chunk_int8.onnx"
 curl -fL --retry 2 -o models/LICENSE "$from/LICENSE"
 curl -fL --retry 2 -o models/NOTICE "$from/NOTICE"
-
-shasum -a 256 -c - <<'EOF'
-e1565f3dbd1ef0b8fc95f81745a6da3bb164052761b423fa72421a2d4189200c  models/enroll.onnx
-7c5c513b3026e7fb3c50db6c3739c3aa117903d68df8c779ac13ee8603304fd1  models/chunk_int8.onnx
-EOF
+shasum -a 256 -c scripts/models.sha256

@@ -3,7 +3,8 @@
 //! vaccuum-bg    the menu bar app
 //! vaccuum-bg clean <in.wav> <out.wav> [--main-speaker]    filter a file with the same code
 //! vaccuum-bg selftest <clip.wav> <folder> [--main-speaker] [--everything] [--block=512]
-//!               prove the live path and measure its delay, silently
+//!               prove the live path and measure its delay. Silent if the clip starts with a second of silence.
+//!               `--block` is in samples at 48 kHz.
 
 mod controller;
 mod engine;

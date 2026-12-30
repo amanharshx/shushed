@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-[[ -f models/enroll.onnx && -f models/chunk_int8.onnx ]] || ./scripts/fetch-models.sh
+shasum -a 256 -c --status scripts/models.sha256 2>/dev/null || ./scripts/fetch-models.sh
 cargo build --release
 
 app="target/Vaccuum BG.app"

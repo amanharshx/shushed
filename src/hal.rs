@@ -532,79 +532,77 @@ unsafe extern "C-unwind" fn run_cycle(
     0
 }
 
-/// Calls `changed`, on a thread of macOS's choosing, when the default output or its sample rate changes.
-pub struct OutputWatch {
-    device: AudioObjectID,
-    changed: *mut Box<dyn Fn() + Send + Sync>,
+/// Calls `changed`, on a thread of macOS's choosing, when a property of an audio object changes.
+pub struct Watch {
+    object: AudioObjectID,
+    address: AudioObjectPropertyAddress,
+    changed: *mut Changed,
 }
 
-// SAFETY: the closure is Send + Sync and is freed only in `drop`.
-unsafe impl Send for OutputWatch {}
+type Changed = Box<dyn Fn() + Send + Sync>;
 
-impl OutputWatch {
-    pub fn new(device: AudioObjectID, changed: impl Fn() + Send + Sync + 'static) -> Self {
+// SAFETY: the closure is Send + Sync, and `drop` leaves it alive for calls that are already on their way.
+unsafe impl Send for Watch {}
+
+impl Watch {
+    /// Watches which device is the default output.
+    pub fn default_output(changed: impl Fn() + Send + Sync + 'static) -> Self {
+        Self::new(
+            kAudioObjectSystemObject as u32,
+            kAudioHardwarePropertyDefaultOutputDevice,
+            changed,
+        )
+    }
+
+    pub fn sample_rate(device: AudioObjectID, changed: impl Fn() + Send + Sync + 'static) -> Self {
+        Self::new(device, kAudioDevicePropertyNominalSampleRate, changed)
+    }
+
+    fn new(
+        object: AudioObjectID,
+        property: u32,
+        changed: impl Fn() + Send + Sync + 'static,
+    ) -> Self {
         let this = Self {
-            device,
+            object,
+            address: address(property, kAudioObjectPropertyScopeGlobal),
             changed: Box::into_raw(Box::new(Box::new(changed))),
         };
-        for (object, address) in this.watched() {
-            // SAFETY: `changed` outlives the listener, which `drop` removes first.
-            unsafe {
-                AudioObjectAddPropertyListener(
-                    object,
-                    NonNull::from(&address),
-                    Some(output_changed),
-                    this.changed.cast(),
-                )
-            };
-        }
+        // SAFETY: `changed` is never freed, so it outlives the listener.
+        unsafe {
+            AudioObjectAddPropertyListener(
+                object,
+                NonNull::from(&this.address),
+                Some(property_changed),
+                this.changed.cast(),
+            )
+        };
         this
     }
-
-    fn watched(&self) -> [(AudioObjectID, AudioObjectPropertyAddress); 2] {
-        [
-            (
-                kAudioObjectSystemObject as u32,
-                address(
-                    kAudioHardwarePropertyDefaultOutputDevice,
-                    kAudioObjectPropertyScopeGlobal,
-                ),
-            ),
-            (
-                self.device,
-                address(
-                    kAudioDevicePropertyNominalSampleRate,
-                    kAudioObjectPropertyScopeGlobal,
-                ),
-            ),
-        ]
-    }
 }
 
-impl Drop for OutputWatch {
+impl Drop for Watch {
     fn drop(&mut self) {
-        for (object, address) in self.watched() {
-            // SAFETY: the same arguments the listener was added with.
-            unsafe {
-                AudioObjectRemovePropertyListener(
-                    object,
-                    NonNull::from(&address),
-                    Some(output_changed),
-                    self.changed.cast(),
-                )
-            };
-        }
-        // `changed` is leaked on purpose: a notification may already be on its way, and it is a few bytes per device change.
+        // SAFETY: the same arguments the listener was added with. The closure stays: a call may already be on its way,
+        // and it is a few bytes per change of output.
+        unsafe {
+            AudioObjectRemovePropertyListener(
+                self.object,
+                NonNull::from(&self.address),
+                Some(property_changed),
+                self.changed.cast(),
+            )
+        };
     }
 }
 
-unsafe extern "C-unwind" fn output_changed(
+unsafe extern "C-unwind" fn property_changed(
     _object: AudioObjectID,
     _count: u32,
     _addresses: NonNull<AudioObjectPropertyAddress>,
     changed: *mut c_void,
 ) -> i32 {
-    // SAFETY: the pointer `OutputWatch::new` registered, never freed.
-    unsafe { (*changed.cast::<Box<dyn Fn() + Send + Sync>>())() };
+    // SAFETY: the pointer `Watch::new` registered, never freed.
+    unsafe { (*changed.cast::<Changed>())() };
     0
 }

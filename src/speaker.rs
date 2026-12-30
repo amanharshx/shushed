@@ -465,6 +465,8 @@ fn bessel_i0(x: f64) -> f64 {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
     use super::*;
 
     fn tone(rate: usize, seconds: f64) -> Vec<f32> {
@@ -557,7 +559,13 @@ mod tests {
 
     /// Someone reading aloud, from macOS's own voices, at a steady loudness.
     fn reading(voice: &str, seconds: usize, level: f32) -> Vec<f32> {
-        let file = std::env::temp_dir().join(format!("vaccuum-bg-test-{voice}.wav"));
+        static FILES: AtomicUsize = AtomicUsize::new(0); // tests run at the same time
+        let name = format!(
+            "vaccuum-bg-test-{}-{}.wav",
+            std::process::id(),
+            FILES.fetch_add(1, Relaxed)
+        );
+        let file = std::env::temp_dir().join(name);
         let text = "The harbour was quiet that morning, and nobody expected the letter to arrive before noon. "
             .repeat(6);
         let said = std::process::Command::new("say")
@@ -580,6 +588,7 @@ mod tests {
             .samples::<f32>()
             .map(|s| s.unwrap())
             .collect();
+        std::fs::remove_file(&file).unwrap();
         let sound = &sound[..seconds * 48_000];
         let loudness = (energy(sound) / sound.len() as f32).sqrt();
         sound.iter().map(|s| s / loudness * level).collect()
