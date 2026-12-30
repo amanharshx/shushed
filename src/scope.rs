@@ -10,7 +10,7 @@ use objc2::runtime::AnyObject;
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{NSBezierPath, NSColor, NSLineCapStyle, NSView};
 use objc2_foundation::{NSPoint, NSRect, NSRunLoop, NSRunLoopCommonModes, NSSize};
-use objc2_quartz_core::CADisplayLink;
+use objc2_quartz_core::{CACurrentMediaTime, CADisplayLink};
 
 use crate::engine::{Level, Shared};
 use crate::theme;
@@ -42,6 +42,8 @@ pub struct Picture {
     still: Cell<bool>,
     /// Shows the app's symbol instead of sound, before the app has been set up.
     welcome: Cell<bool>,
+    /// Whether someone can see it.
+    seen_by_someone: Cell<bool>,
     link: RefCell<Option<Retained<CADisplayLink>>>,
 }
 
@@ -95,11 +97,13 @@ impl Scope {
         picture.seen.set(0);
         picture.now.set(0.0);
         self.setNeedsDisplay(true);
+        self.start_or_stop();
     }
 
     pub fn set_still(&self, still: bool) {
         if self.ivars().still.replace(still) != still {
             self.setNeedsDisplay(true);
+            self.start_or_stop();
         }
     }
 
@@ -111,8 +115,16 @@ impl Scope {
 
     /// Draws only while someone can see it.
     pub fn set_running(&self, running: bool) {
-        let mut link = self.ivars().link.borrow_mut();
-        if !running {
+        self.ivars().seen_by_someone.set(running);
+        self.start_or_stop();
+    }
+
+    /// Follows the screen only while there is something that moves.
+    fn start_or_stop(&self) {
+        let picture = self.ivars();
+        let moves = !picture.still.get() && picture.source.borrow().is_some();
+        let mut link = picture.link.borrow_mut();
+        if !(moves && picture.seen_by_someone.get()) {
             if let Some(link) = link.take() {
                 link.invalidate();
             }
@@ -125,6 +137,13 @@ impl Scope {
             // SAFETY: the run loop of the main thread, which this is.
             unsafe { new.addToRunLoop_forMode(&NSRunLoop::currentRunLoop(), NSRunLoopCommonModes) };
             *link = Some(new);
+        }
+    }
+
+    /// Reads the latest loudness for `summary` when the picture stands still.
+    pub fn catch_up(&self) {
+        if self.ivars().link.borrow().is_none() {
+            self.advance(CACurrentMediaTime());
         }
     }
 

@@ -90,12 +90,7 @@ define_class!(
                 thread::sleep(Duration::from_millis(5));
             }
             NSUserDefaults::standardUserDefaults().synchronize();
-            unsafe extern "C" {
-                fn _exit(code: i32) -> !;
-            }
-            // SAFETY: ends the process at once. A normal exit takes the speaker model's library apart first, and crashes
-            // when another thread is just loading the model.
-            unsafe { _exit(0) }
+            crate::leave(0)
         }
     }
 
@@ -163,10 +158,10 @@ define_class!(
                 high if high > 0.98 => 1.0,
                 share => share,
             };
-            slider.setFloatValue(share);
+            self.change(|settings| settings.background = share);
             self.set_comparing(false);
             self.ivars().controller.set_background(share);
-            self.change(|settings| settings.background = share);
+            self.refresh();
         }
 
         #[unsafe(method(toggleApp:))]
@@ -304,6 +299,8 @@ impl App {
             NSRunLoop::currentRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes);
         }
         if opened_at_login() && !parts.welcome.get() {
+            // As after closing the window: only the menu bar item, and nothing in the Dock.
+            app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
             return;
         }
         self.open_window();
@@ -314,6 +311,9 @@ impl App {
         app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
         self.list_apps();
         self.dashboard().update(&self.state(true));
+        if self.dashboard().window.isMiniaturized() {
+            self.dashboard().window.deminiaturize(None);
+        }
         self.dashboard().window.makeKeyAndOrderFront(None);
         self.dashboard().scope.set_running(true);
         app.activate();
@@ -467,6 +467,8 @@ impl App {
         }
         if for_window {
             self.dashboard().update(&state);
+        }
+        if self.dashboard().window.isVisible() {
             self.speak(&state);
         }
     }
@@ -494,7 +496,7 @@ impl App {
                     &[text.as_ref(), priority.as_ref()],
                 );
             NSAccessibilityPostNotificationWithUserInfo(
-                &self.dashboard().window,
+                &NSApplication::sharedApplication(self.mtm()),
                 NSAccessibilityAnnouncementRequestedNotification,
                 Some(&info),
             );

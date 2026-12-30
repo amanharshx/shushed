@@ -25,20 +25,24 @@ pub struct App {
 }
 
 thread_local! {
-    /// The app behind each process. It never changes, and asking macOS again every second would hold up the window.
-    static OWNERS: RefCell<HashMap<AudioObject, App>> = RefCell::default();
+    /// The app behind each process id. It never changes, and asking macOS again every second would hold up the window.
+    static OWNERS: RefCell<HashMap<i32, App>> = RefCell::default();
 }
 
 /// Apps that use sound, by name. This one is left out, and so are background parts of macOS.
 pub fn list() -> hal::Result<Vec<App>> {
-    let processes = hal::processes()?;
+    // Not by the number of the sound object: after a restart of the audio service another app may have it.
+    let processes: Vec<_> = hal::processes()?
+        .into_iter()
+        .filter_map(|process| Some((hal::process_id(process).ok()?, process)))
+        .collect();
     OWNERS.with_borrow_mut(|owners| {
-        owners.retain(|process, _| processes.contains(process));
+        owners.retain(|id, _| processes.iter().any(|(known, _)| known == id));
         let mut apps: Vec<App> = Vec::new();
-        for process in processes {
-            let owner = match owners.entry(process) {
+        for (id, process) in processes {
+            let owner = match owners.entry(id) {
                 Entry::Occupied(known) => known.into_mut(),
-                Entry::Vacant(new) => match owner_of(process) {
+                Entry::Vacant(new) => match owner_of(id) {
                     Some(app) => new.insert(app),
                     None => continue,
                 },
@@ -62,8 +66,8 @@ pub fn list() -> hal::Result<Vec<App>> {
 }
 
 /// The app that a process works for, unless it is this one or a background part of macOS.
-fn owner_of(process: AudioObject) -> Option<App> {
-    let owner = responsible_for(hal::process_id(process).ok()?);
+fn owner_of(process: i32) -> Option<App> {
+    let owner = responsible_for(process);
     let running = NSRunningApplication::runningApplicationWithProcessIdentifier(owner)?;
     let background = running.activationPolicy() == NSApplicationActivationPolicy::Prohibited;
     if background || owner == std::process::id() as i32 {

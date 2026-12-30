@@ -7,8 +7,8 @@
 //! knows, everyone is heard: after a quarter of a second if the stranger is as loud as the people in front, and after up
 //! to five seconds if quieter. Once the stranger has talked for three seconds, that voice is known as well.
 //!
-//! Getting to know a voice takes half a second, most of it to play the model what was heard so far. That happens on a
-//! thread of its own, and everything else goes on meanwhile.
+//! Getting to know a voice takes up to half a second, most of it to play the model what was heard so far. That happens on
+//! a thread of its own, and everything else goes on meanwhile.
 //!
 //! The sound has already been cleaned by `isolate`. With the raw mix instead it would be ready 40 ms sooner, but a
 //! second talker over music then gets through.
@@ -23,12 +23,12 @@ use std::thread;
 use crate::attunz::{Enroll, RATE, Result, SAMPLE, Step, Stream, WINDOW};
 use crate::resample::Resampler;
 
-/// Voices to know at the same time. Each keeps the model busy for 3 ms in every 16.
+/// Voices to know at the same time. Each keeps the model busy for about 2 ms in every 16.
 const VOICES: usize = 2;
 
 /// Everything is judged on frames of 10 ms.
 const FRAME: usize = RATE / 100;
-/// Frames to remember. A new voice is played all of them, many at a time, which takes about 45 ms per second of sound.
+/// Frames to remember. A new voice is played all of them, many at a time, which takes about 35 ms per second of sound.
 const HISTORY: usize = 1000;
 /// Share of the latest frame in what counts as "now", which so looks back over 0.15 s.
 const NOW: f32 = 0.065;
@@ -75,8 +75,7 @@ pub struct Model {
 }
 
 impl Model {
-    /// Returns when the live model is ready. Its thread needs two more seconds, but has nothing to do until someone has
-    /// talked for three.
+    /// Returns when the live model is ready. Its thread loads its own in the meantime.
     pub fn load(folder: &Path) -> Result<Self> {
         let step = Step::load(folder)?;
         let (tasks, queue) = mpsc::channel::<Task>();
@@ -338,12 +337,17 @@ impl SpeakerLock {
         let answered = self.voices.iter().map(Voice::end).min();
         let end = answered.map_or(self.history.end(), |end| end.min(self.history.end()));
         let present = self.voices.iter().filter(|voice| !voice.gone);
-        let front = present.map(|voice| voice.level).fold(0.0, f32::max);
-        // Someone may have turned the volume down since the people in front last talked.
-        let front = match self.history.loudest() {
-            Some((_, energy)) => front.min(energy / (SAMPLE / FRAME) as f32),
-            None => front,
-        };
+        let mut front = present.map(|voice| voice.level).fold(0.0, f32::max);
+        // Someone may have turned the volume down since the people in front last talked. And whoever is much quieter than
+        // they were gets a turn after 5 s of it.
+        for (recent, share) in [(HISTORY, 1.0), (TURN, 0.1)] {
+            if let Some((_, energy)) = self.history.loudest(recent) {
+                let level = energy / (SAMPLE / FRAME) as f32;
+                if level < share * front {
+                    front = level;
+                }
+            }
+        }
         let judged = self.next.max(self.history.dropped)..end;
         self.next = judged.end.max(self.next);
         for at in judged.clone() {
@@ -602,12 +606,13 @@ impl History {
         frames.count() >= SAMPLE / FRAME
     }
 
-    /// Where the loudest 3 s start, in frames, and their energy. `None` before there are that many.
-    fn loudest(&self) -> Option<(usize, f32)> {
+    /// Where the loudest 3 s of the last `recent` frames start, and their energy. `None` before there are that many.
+    fn loudest(&self, recent: usize) -> Option<(usize, f32)> {
         const LENGTH: usize = SAMPLE / FRAME;
-        let mut energy: f32 = self.energies.get(..LENGTH)?.iter().sum();
-        let mut best = (0, energy);
-        for start in 1..=self.energies.len() - LENGTH {
+        let first = self.energies.len().saturating_sub(recent);
+        let mut energy: f32 = self.energies.get(first..first + LENGTH)?.iter().sum();
+        let mut best = (first, energy);
+        for start in first + 1..=self.energies.len() - LENGTH {
             energy += self.energies[start + LENGTH - 1] - self.energies[start - 1];
             if energy > best.1 {
                 best = (start, energy);
@@ -618,15 +623,15 @@ impl History {
 
     /// The loudest 3 s of sound.
     fn sample(&self) -> Option<&[f32]> {
-        let (start, _) = self.loudest()?;
+        let (start, _) = self.loudest(HISTORY)?;
         Some(&self.sound[start * FRAME..][..SAMPLE])
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
     use std::ops::Range;
-    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
     use std::time::Duration;
 
     use super::*;
@@ -700,25 +705,14 @@ mod tests {
         }
     }
 
-    /// Someone reading aloud, from macOS's own voices, at a steady loudness.
-    fn reading(voice: &str, seconds: usize, level: f32) -> Vec<f32> {
-        static FILES: AtomicUsize = AtomicUsize::new(0); // tests run at the same time
-        let name = format!(
-            "vaccuum-bg-test-{}-{}.wav",
-            std::process::id(),
-            FILES.fetch_add(1, Relaxed)
-        );
+    fn say(voice: &str) -> Vec<f32> {
+        let name = format!("vaccuum-bg-test-{}-{voice}.wav", std::process::id());
         let file = std::env::temp_dir().join(name);
         let text = "The harbour was quiet that morning, and nobody expected the letter to arrive before noon. "
             .repeat(6);
         let said = std::process::Command::new("say")
-            .args([
-                "-v",
-                voice,
-                "--file-format=WAVE",
-                "--data-format=LEF32@48000",
-                "-o",
-            ])
+            .args(["-v", voice, "--file-format=WAVE"])
+            .args(["--data-format=LEF32@48000", "-o"])
             .arg(&file)
             .arg(text)
             .status();
@@ -726,12 +720,18 @@ mod tests {
             said.is_ok_and(|s| s.success()),
             "could not read with {voice}"
         );
-        let sound: Vec<f32> = hound::WavReader::open(&file)
-            .unwrap()
-            .samples::<f32>()
-            .map(|s| s.unwrap())
-            .collect();
+        let mut wav = hound::WavReader::open(&file).unwrap();
+        let sound = wav.samples::<f32>().map(|s| s.unwrap()).collect();
         std::fs::remove_file(&file).unwrap();
+        sound
+    }
+
+    /// Someone reading aloud, from macOS's own voices, at a steady loudness.
+    fn reading(voice: &str, seconds: usize, level: f32) -> Vec<f32> {
+        // Each voice once, and one after another: macOS hangs now and then when many programs want to talk.
+        static VOICES: Mutex<BTreeMap<String, Vec<f32>>> = Mutex::new(BTreeMap::new());
+        let mut voices = VOICES.lock().unwrap_or_else(PoisonError::into_inner);
+        let sound = voices.entry(voice.into()).or_insert_with(|| say(voice));
         let sound = &sound[..seconds * 48_000];
         let loudness = (energy(sound) / sound.len() as f32).sqrt();
         sound.iter().map(|s| s / loudness * level).collect()
@@ -809,6 +809,15 @@ mod tests {
                 assert!(share > 0.8, "{share} is left of {span:?}, known: {known}");
             }
         }
+    }
+
+    #[test]
+    fn a_much_quieter_speaker_is_heard_within_six_seconds() {
+        let second = 48_000;
+        let sound = [&reading("Daniel", 8, 0.1)[..], &reading("Karen", 9, 0.01)].concat();
+        let heard = listen(SpeakerLock::patient(model(), second), &sound);
+        let share = kept(&heard, &sound, 14..16);
+        assert!(share > 0.8, "{share} is left");
     }
 
     /// The listener turns the volume far down. Later someone new talks.

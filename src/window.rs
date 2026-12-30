@@ -249,6 +249,8 @@ impl Dashboard {
         compare.setToolTip(Some(ns_string!(
             "Everything that plays, with the music, for as long as you hold"
         )));
+        // VoiceOver and the keyboard press it once for the original and once more to go back.
+        compare.setAccessibilityLabel(Some(ns_string!("Hear the Original")));
         compare.setAccessibilityHelp(Some(ns_string!(
             "Press to hear everything, and press again to go back"
         )));
@@ -438,6 +440,7 @@ impl Dashboard {
         set_text(&self.headline, &headline);
         set_text(&self.detail, &detail);
         self.scope.show(state.sound.as_ref());
+        self.scope.catch_up();
         let sound = match self.scope.summary() {
             _ if state.sound.is_none() => "Nothing is filtered",
             (false, false) => "Silence",

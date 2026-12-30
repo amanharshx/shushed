@@ -93,6 +93,7 @@ impl Controller {
     pub fn choose_speaker_again(&self) {
         if let Status::On(shared) = self.status() {
             shared.forget.store(true, Relaxed);
+            shared.locked.store(false, Relaxed);
         }
     }
 
@@ -136,14 +137,16 @@ impl Controller {
                 }
                 Health::Good => {}
                 // A new one is started below, but not again and again: if it does not help, another one will not either.
-                Health::Stuck if rescued.is_none_or(|at| at.elapsed().as_secs() > 60) => {
+                Health::Stuck if rescued.is_none_or(|at| at.elapsed().as_secs() > 15) => {
                     rescued = Some(Instant::now());
                     running = None;
                 }
                 Health::Stuck if nothing_new => continue,
                 Health::Stuck => {}
                 Health::Broken(problem) => {
-                    running = None;
+                    if let Some(now) = running.take() {
+                        now.engine.fade_out();
+                    }
                     self.report(Status::Failed(problem));
                     if nothing_new {
                         continue;
@@ -154,11 +157,12 @@ impl Controller {
                 self.report(Status::Asking);
                 permission::request();
             }
-            let choice = self.choices.load(Relaxed);
             // Of several clicks, or clicks made while macOS was asking, only the last counts.
             queue
                 .try_iter()
                 .for_each(|command| apply(command, &mut wanted));
+            // After the queue: a start only gives way to a choice that is still in there.
+            let choice = self.choices.load(Relaxed);
             if new_output {
                 // The old output must not go on playing. Its filter still holds the apps back until there is a new one.
                 if let Some(now) = &running {
@@ -231,7 +235,8 @@ impl Controller {
             now.is_some_and(|now| now.engine.is_on_current_output())
         };
         if mode == Mode::MainSpeaker && !takes_over(running) {
-            // Loading the model takes half a second. Until then every voice plays, as it does while nobody is known.
+            // Loading the model and warming up takes half a second. Until then every voice plays, as it does while nobody is
+            // known.
             let voices = Mode::EveryVoice;
             match self.start_engine(voices, models, left_alone, running, choice)? {
                 Some(shared) => self.report(Status::On(shared)),
@@ -259,11 +264,20 @@ impl Controller {
             let _ = self.commands.send(Command::OutputChanged);
         }
         if takes_over(running) {
-            wait(engine::WARM_UP, still_wanted);
+            wait(engine::WARM_UP, || {
+                still_wanted() && engine.is_on_current_output()
+            });
             if !still_wanted() {
                 return Ok(None);
             }
+            if !engine.is_on_current_output() {
+                // Too late for this output. The old filter goes silent, and a new one starts on the right one.
+                let _ = self.commands.send(Command::OutputChanged);
+                return Ok(None);
+            }
         }
+        // The slider may have moved since this filter was made.
+        engine.shared.set_background(self.background());
         engine.shared.audible.store(true, Relaxed);
         // The old engine holds the apps back until the new one does. While nothing plays that takes until the next sound.
         let holds = || engine.shared.cycles.load(Relaxed) > 0;

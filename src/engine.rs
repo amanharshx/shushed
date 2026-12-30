@@ -381,7 +381,8 @@ fn run_like_audio() {
 /// at worst.
 pub const BLOCK: f64 = 128.0 / 48_000.0;
 
-/// Time the speaker model gets for each answer, in seconds. It usually needs 4 ms.
+/// Time the speaker model gets for each answer, in seconds. With two people it usually needs 4 ms and now and then 7,
+/// because the processor does not run at full speed for so little work.
 const MODEL_TIME: f64 = 0.010;
 
 /// Sound a new filter has to hear before it is as good as one that has been running.
@@ -403,10 +404,14 @@ impl Engine {
     /// `Shared::audible` is set.
     pub fn start(model: Option<Model>, source: Source, block: f64) -> Result<Self, AnyError> {
         let output = hal::default_output()?;
+        if output == 0 {
+            return Err("there is no sound output".into());
+        }
         let rate = hal::sample_rate(output)?;
         let tap = Tap::new(source)?;
         let device = Aggregate::new(output, &[&tap])?;
-        device.set_buffer_frames((rate * block).round() as u32)?;
+        // An output that insists on its own size only adds to the delay.
+        let _ = device.set_buffer_frames((rate * block).round() as u32);
         let block = device.buffer_frames()? as usize;
         let shared = Arc::new(Shared::default());
         let mut pipeline = Pipeline::new(rate, block, model, shared.clone())?;

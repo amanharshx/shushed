@@ -30,7 +30,6 @@ pub fn run(
     clip: &Path,
     folder: &Path,
     mode: Mode,
-    everything: bool,
     block: f64,
     models: &Path,
 ) -> Result<(), AnyError> {
@@ -89,12 +88,8 @@ pub fn run(
         }),
     )?;
 
-    let source = if everything {
-        Source::EverythingExcept(&[ourselves])
-    } else {
-        Source::Only(&[playing])
-    };
-    let engine = Engine::start(model, source, block)?;
+    // Never other apps: anyone could start this test and read the recording.
+    let engine = Engine::start(model, Source::Only(&[playing]), block)?;
     println!(
         "rate {rate}, callback of {} samples ({:.1} ms)",
         engine.block,

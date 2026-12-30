@@ -114,15 +114,9 @@ pub fn run(clip: &Path, folder: &Path) -> Result<(), AnyError> {
 
 /// Runs a clip through the filter, so that the picture shows real loudness.
 fn heard(clip: &Path) -> Result<Arc<Shared>, AnyError> {
-    let mut wav = hound::WavReader::open(clip)?;
-    let channels = usize::from(wav.spec().channels);
-    let samples = wav.samples::<f32>().collect::<Result<Vec<_>, _>>()?;
-    let mut sound: Vec<f32> = samples
-        .chunks_exact(channels)
-        .map(|frame| frame.iter().sum::<f32>() / channels as f32)
-        .collect();
+    let (mut sound, rate) = crate::read(clip)?;
     let shared = Arc::new(Shared::default());
-    let mut pipeline = Pipeline::new(f64::from(wav.spec().sample_rate), 512, None, shared.clone())?;
+    let mut pipeline = Pipeline::new(f64::from(rate), 512, None, shared.clone())?;
     sound
         .chunks_mut(512)
         .for_each(|block| pipeline.process(block));
