@@ -1,5 +1,6 @@
 //! Starts, stops and restarts the engine on a thread of its own, so that the window never waits for Core Audio.
 
+use std::mem;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::Relaxed};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -103,6 +104,7 @@ impl Controller {
         let mut wanted = None;
         let mut left_alone = Vec::new();
         let mut running: Option<Running> = None;
+        let mut rescued: Option<Instant> = None;
         // Watched for as long as the app runs, so that no change is missed while an engine starts or after one failed.
         let _default = Watch::default_output(self.sends(|| Command::OutputChanged));
         let _apps = Watch::processes(self.sends(|| Command::AppsChanged));
@@ -114,27 +116,37 @@ impl Controller {
                 Command::AppsChanged => {}
                 Command::OutputChanged => new_output = true,
             };
-            match queue.recv_timeout(Duration::from_secs(1)) {
+            let command = match queue.recv_timeout(Duration::from_secs(1)) {
                 Err(RecvTimeoutError::Disconnected) => return,
-                Err(RecvTimeoutError::Timeout) => match &running {
-                    Some(now) => {
-                        let problem = if now.engine.shared.broken.load(Relaxed) {
-                            Some("the speaker model has stopped".into())
-                        } else {
-                            now.engine.rest_after(10.0).err().map(|e| e.to_string())
-                        };
-                        if let Some(problem) = problem {
-                            running = None;
-                            self.report(Status::Failed(problem));
-                        }
+                command => command.ok(),
+            };
+            let nothing_new = command.is_none();
+            if let Some(command) = command {
+                apply(command, &mut wanted);
+            }
+            match running.as_mut().map_or(Health::Good, Running::check_up) {
+                Health::Good if nothing_new => {
+                    // The user may just have allowed it in System Settings.
+                    let waits = matches!(self.status(), Status::NotAllowed);
+                    if !(waits && permission::check() == Permission::Allowed) {
                         continue;
                     }
-                    // The user may just have allowed it in System Settings.
-                    None if matches!(self.status(), Status::NotAllowed)
-                        && permission::check() == Permission::Allowed => {}
-                    None => continue,
-                },
-                Ok(command) => apply(command, &mut wanted),
+                }
+                Health::Good => {}
+                // A new one is started below, but not again and again: if it does not help, another one will not either.
+                Health::Stuck if rescued.is_none_or(|at| at.elapsed().as_secs() > 60) => {
+                    rescued = Some(Instant::now());
+                    running = None;
+                }
+                Health::Stuck if nothing_new => continue,
+                Health::Stuck => {}
+                Health::Broken(problem) => {
+                    running = None;
+                    self.report(Status::Failed(problem));
+                    if nothing_new {
+                        continue;
+                    }
+                }
             }
             if wanted.is_some() && permission::check() == Permission::Unknown {
                 self.report(Status::Asking);
@@ -263,6 +275,9 @@ impl Controller {
             mode,
             left_out,
             _rate: rate,
+            checked: Instant::now(),
+            cycles: 0,
+            missing: 0,
         });
         Ok(Some(shared))
     }
@@ -288,6 +303,51 @@ struct Running {
     mode: Mode,
     left_out: Vec<hal::AudioObject>,
     _rate: Watch,
+    /// When it was last looked after, how many callbacks there had been, and how often in a row none had come.
+    checked: Instant,
+    cycles: u64,
+    missing: u32,
+}
+
+enum Health {
+    Good,
+    /// Apps play, but the filter no longer gets a callback, for example after the Mac slept.
+    Stuck,
+    Broken(String),
+}
+
+impl Running {
+    /// Looks after the engine, every two seconds.
+    fn check_up(&mut self) -> Health {
+        if self.checked.elapsed() < Duration::from_millis(1900) {
+            return Health::Good;
+        }
+        self.checked = Instant::now();
+        let shared = &self.engine.shared;
+        if shared.broken.load(Relaxed) {
+            return Health::Broken("the speaker model has stopped".into());
+        }
+        let before = mem::replace(&mut self.cycles, shared.cycles.load(Relaxed));
+        self.missing = if self.cycles == before && something_plays(&self.left_out) {
+            self.missing + 1
+        } else {
+            0
+        };
+        if self.missing >= 2 {
+            return Health::Stuck;
+        }
+        match self.engine.rest_after(10.0) {
+            Ok(()) => Health::Good,
+            Err(error) => Health::Broken(error.to_string()),
+        }
+    }
+}
+
+/// Whether any app but those left out is playing sound.
+fn something_plays(left_out: &[hal::AudioObject]) -> bool {
+    let processes = hal::processes().unwrap_or_default();
+    let others = processes.iter().filter(|one| !left_out.contains(one));
+    others.into_iter().any(|one| hal::is_playing(*one))
 }
 
 /// The processes that keep their own sound: those of `apps`, and this one. Without it the filter would hear itself.

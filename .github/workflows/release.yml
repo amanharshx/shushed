@@ -1,0 +1,48 @@
+# Push a tag like v0.2.0 to build the app and attach it to the tag's GitHub release, made here if it isn't already.
+# Run it by hand to build an older tag. The app is signed ad hoc, so macOS asks for the audio permission once per version.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Tag to build
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    # Built with the SDK of macOS 26, or the app would look like one for an older macOS.
+    runs-on: macos-26
+    timeout-minutes: 30
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ env.TAG }}
+      - name: Validate release version
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)"
+          app="$(plutil -extract CFBundleShortVersionString raw scripts/Info.plist)"
+          if [[ "$TAG" != "v$version" || "$app" != "$version" ]]; then
+            echo "The tag ($TAG), Cargo.toml ($version) and Info.plist ($app) must have the same version."
+            exit 1
+          fi
+      - run: ./scripts/bundle.sh
+      - run: cargo test --locked --release
+      - run: |
+          ditto -c -k --keepParent "target/Vaccuum BG.app" Vaccuum-BG.zip
+          shasum -a 256 Vaccuum-BG.zip > Vaccuum-BG.zip.sha256
+          gh release view "$TAG" > /dev/null 2>&1 || gh release create "$TAG" --generate-notes
+          gh release upload "$TAG" --clobber Vaccuum-BG.zip Vaccuum-BG.zip.sha256
+        env:
+          GH_TOKEN: ${{ github.token }}
