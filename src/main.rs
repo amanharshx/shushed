@@ -1,7 +1,7 @@
 //! Plays only the voice from whatever is playing on your Mac, live.
 //!
 //! vaccuum-bg    the menu bar app
-//! vaccuum-bg allowed    succeed if macOS lets the app hear others. The app asks itself this way, see `permission`
+//! vaccuum-bg permission    end with 0 if macOS lets the app hear others. The app asks itself this way, see `permission.rs`
 //! vaccuum-bg clean <in.wav> <out.wav> [--main-speaker]    filter a file with the same code
 //! vaccuum-bg preview <clip.wav> <folder>    draw the window in every state to image files
 //! vaccuum-bg selftest <clip.wav> <folder> [--main-speaker] [--everything] [--block=512]
@@ -31,17 +31,13 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 
 use engine::{AnyError, Mode, Pipeline, Shared};
-use permission::Permission;
 use speaker::{Model, SpeakerLock};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let result = match args.as_slice() {
-        ["allowed"] => match permission::answer() {
-            Permission::Allowed => Ok(()),
-            _ => Err("macOS does not let this app hear other apps".into()),
-        },
+        ["permission"] => std::process::exit(permission::answer() as i32),
         ["apps"] => {
             for app in apps::list().unwrap_or_default() {
                 println!(

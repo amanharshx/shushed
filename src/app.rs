@@ -33,8 +33,6 @@ struct Parts {
     dashboard: OnceCell<Dashboard>,
     menu: OnceCell<MenuBar>,
     shortcut: RefCell<Option<Shortcut>>,
-    /// The mode to go back to when the shortcut turns the filter on.
-    last_mode: Cell<Mode>,
     /// macOS has not been asked for permission, and neither has the user agreed to be asked.
     welcome: Cell<bool>,
     /// The apps to list: those that played something since the launch, in that order, and those the user has left alone.
@@ -134,8 +132,8 @@ define_class!(
 
         #[unsafe(method(start:))]
         fn start(&self, _sender: &AnyObject) {
-            let mode = self.ivars().settings.borrow().mode;
-            self.set_mode(Some(mode.unwrap_or(self.ivars().last_mode.get())));
+            let settings = self.ivars().settings.borrow().clone();
+            self.set_mode(Some(settings.mode.unwrap_or(settings.last_mode)));
         }
 
         #[unsafe(method(chooseSpeakerAgain:))]
@@ -285,7 +283,7 @@ impl App {
             self.use_shortcut(true);
         }
         // The first time, say why before macOS asks.
-        let asks = settings.mode.is_some() && permission::check() == Permission::Unknown;
+        let asks = settings.mode.is_some() && permission::answer() == Permission::Unknown;
         parts.welcome.set(asks);
         if !parts.welcome.get() {
             parts.controller.set(settings.mode);
@@ -325,11 +323,11 @@ impl App {
         let parts = self.ivars();
         self.set_comparing(false);
         parts.welcome.set(false);
-        if let Some(mode) = mode {
-            parts.last_mode.set(mode);
-        }
         parts.controller.set(mode);
-        self.change(|settings| settings.mode = mode);
+        self.change(|settings| {
+            settings.mode = mode;
+            settings.last_mode = mode.unwrap_or(settings.last_mode);
+        });
         self.refresh();
     }
 
@@ -348,7 +346,8 @@ impl App {
     fn toggle(&self) {
         let parts = self.ivars();
         let on = !parts.welcome.get() && parts.settings.borrow().mode.is_some();
-        self.set_mode((!on).then_some(parts.last_mode.get()));
+        let last_mode = parts.settings.borrow().last_mode;
+        self.set_mode((!on).then_some(last_mode));
     }
 
     /// Asks macOS whether it opens the app at login, which the user can also change in System Settings. The answer takes
@@ -667,15 +666,25 @@ fn menus(mtm: MainThreadMarker, target: &AnyObject) -> (Retained<NSMenu>, MenuBa
 }
 
 /// Two copies, such as one opened at login and one just built, would filter each other's sound and never stop echoing. The
-/// one that was opened last stays.
+/// one that was opened last stays, and waits until the others have gone.
 fn quit_other_copies() {
     let this = NSRunningApplication::currentApplication();
     let Some(name) = this.bundleIdentifier() else {
         return;
     };
     for copy in NSRunningApplication::runningApplicationsWithBundleIdentifier(&name) {
-        if copy.processIdentifier() != this.processIdentifier() {
-            copy.terminate();
+        let process = copy.processIdentifier();
+        if process == this.processIdentifier() {
+            continue;
+        }
+        copy.terminate();
+        unsafe extern "C" {
+            fn kill(process: i32, signal: i32) -> i32;
+        }
+        let asked = Instant::now();
+        // SAFETY: signal 0 only asks whether the process exists.
+        while unsafe { kill(process, 0) } == 0 && asked.elapsed() < Duration::from_secs(1) {
+            thread::sleep(Duration::from_millis(10));
         }
     }
 }
@@ -718,7 +727,6 @@ pub fn run(controller: Controller) {
     let settings = Settings::load();
     let parts = Parts {
         controller,
-        last_mode: Cell::new(settings.mode.unwrap_or(Mode::EveryVoice)),
         settings: RefCell::new(settings),
         dashboard: OnceCell::new(),
         menu: OnceCell::new(),

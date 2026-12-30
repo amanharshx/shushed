@@ -7,7 +7,7 @@
 use std::env;
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::mem;
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::mpsc;
 
 use block2::{DynBlock, RcBlock};
@@ -16,9 +16,9 @@ use objc2_foundation::NSString;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Permission {
-    Allowed,
-    Denied,
-    Unknown,
+    Allowed = 0,
+    Denied = 1,
+    Unknown = 2,
 }
 
 const SERVICE: &str = "kTCCServiceAudioCapture";
@@ -45,20 +45,20 @@ fn tcc(name: &CStr) -> Option<*mut c_void> {
     (!symbol.is_null()).then_some(symbol)
 }
 
+/// What the user has decided by now. macOS keeps telling a running app what it said first, whatever the user has changed
+/// since, and only a new process hears the truth. Takes about 10 ms.
 pub fn check() -> Permission {
-    match answer() {
-        // macOS keeps telling a running app "no", even after the user has allowed it. A new process hears the truth.
-        Permission::Denied if a_new_process_is_allowed() => Permission::Allowed,
-        answer => answer,
-    }
+    in_a_new_process().unwrap_or_else(answer)
 }
 
-fn a_new_process_is_allowed() -> bool {
-    env::current_exe().is_ok_and(|this| {
-        let mut question = Command::new(this);
-        let answer = question.arg("allowed").stderr(Stdio::null()).status();
-        answer.is_ok_and(|status| status.success())
-    })
+fn in_a_new_process() -> Option<Permission> {
+    let mut question = Command::new(env::current_exe().ok()?);
+    match question.arg("permission").status().ok()?.code()? {
+        0 => Some(Permission::Allowed),
+        1 => Some(Permission::Denied),
+        2 => Some(Permission::Unknown),
+        _ => None,
+    }
 }
 
 /// What macOS says to this process.

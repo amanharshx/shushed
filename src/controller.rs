@@ -116,7 +116,10 @@ impl Controller {
                 Command::AppsChanged => {}
                 Command::OutputChanged => new_output = true,
             };
-            let command = match queue.recv_timeout(Duration::from_secs(1)) {
+            // Without permission every look starts a process, so look less often.
+            let waits = matches!(self.status(), Status::NotAllowed);
+            let pause = Duration::from_secs(if waits { 3 } else { 1 });
+            let command = match queue.recv_timeout(pause) {
                 Err(RecvTimeoutError::Disconnected) => return,
                 command => command.ok(),
             };
@@ -127,7 +130,6 @@ impl Controller {
             match running.as_mut().map_or(Health::Good, Running::check_up) {
                 Health::Good if nothing_new => {
                     // The user may just have allowed it in System Settings.
-                    let waits = matches!(self.status(), Status::NotAllowed);
                     if !(waits && permission::check() == Permission::Allowed) {
                         continue;
                     }
@@ -148,7 +150,7 @@ impl Controller {
                     }
                 }
             }
-            if wanted.is_some() && permission::check() == Permission::Unknown {
+            if wanted.is_some() && permission::answer() == Permission::Unknown {
                 self.report(Status::Asking);
                 permission::request();
             }

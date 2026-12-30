@@ -16,6 +16,8 @@ pub const MODES: [(&str, Option<Mode>); 3] = [
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
     pub mode: Option<Mode>,
+    /// What "on" means while it is off.
+    pub last_mode: Mode,
     /// How much of everything else to leave in, from 0 to 1.
     pub background: f32,
     /// Bundle identifiers of apps that keep their own sound.
@@ -40,11 +42,13 @@ impl Settings {
             let value = store.objectForKey(&NSString::from_str(key))?;
             value.downcast::<NSNumber>().ok()
         };
-        let mode = number("mode").map_or(1, |n| n.as_usize());
+        let chosen = |key| MODES.get(number(key)?.as_usize()).map(|(_, mode)| *mode);
+        let mode = chosen("mode").unwrap_or(Some(Mode::EveryVoice));
         Self {
-            mode: MODES
-                .get(mode)
-                .map_or(Some(Mode::EveryVoice), |(_, mode)| *mode),
+            mode,
+            last_mode: mode
+                .or(chosen("lastMode").flatten())
+                .unwrap_or(Mode::EveryVoice),
             background: number("background").map_or(0.0, |n| n.as_f32().clamp(0.0, 1.0)),
             left_alone: store
                 .stringArrayForKey(&NSString::from_str("leftAlone"))
@@ -65,16 +69,15 @@ impl Settings {
             // SAFETY: numbers, and an array of strings, are property list values.
             unsafe { store.setObject_forKey(Some(value), &NSString::from_str(key)) };
         };
-        let mode = MODES
-            .iter()
-            .position(|(_, mode)| *mode == self.mode)
-            .unwrap_or(0);
+        let place = |wanted| MODES.iter().position(|(_, mode)| *mode == wanted);
         let ids: Vec<_> = self
             .left_alone
             .iter()
             .map(|id| NSString::from_str(id))
             .collect();
-        put("mode", &NSNumber::new_usize(mode));
+        for (key, mode) in [("mode", self.mode), ("lastMode", Some(self.last_mode))] {
+            put(key, &NSNumber::new_usize(place(mode).unwrap_or(0)));
+        }
         put("background", &NSNumber::new_f32(self.background));
         put("leftAlone", &NSArray::from_retained_slice(&ids));
         put("shortcut", &NSNumber::new_bool(self.shortcut));
@@ -103,6 +106,7 @@ mod tests {
         assert!(first.shortcut && first.left_alone.is_empty());
         let chosen = Settings {
             mode: Some(Mode::MainSpeaker),
+            last_mode: Mode::MainSpeaker,
             background: 0.3,
             left_alone: vec!["com.example.music".into()],
             shortcut: false,

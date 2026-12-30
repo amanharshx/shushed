@@ -174,6 +174,10 @@ impl Pipeline {
 
     pub fn process(&mut self, sound: &mut [f32]) {
         for block in sound.chunks_mut(Isolator::MAX_FRAMES) {
+            // One broken sample from an app would stay in the averages and in the speaker model.
+            for sample in block.iter_mut() {
+                *sample = if sample.abs() < 100.0 { *sample } else { 0.0 };
+            }
             let was_silent = self.shared.silence.load(Relaxed) as usize;
             let silent = if block.iter().all(|s| *s == 0.0) {
                 was_silent + block.len()
@@ -526,6 +530,23 @@ mod tests {
             jumped < 1.1 * natural,
             "jumped by {jumped}, not by {natural}"
         );
+    }
+
+    #[test]
+    fn a_broken_sample_does_not_stay_in_the_filter() {
+        for broken in [f32::NAN, f32::INFINITY, 1e30] {
+            let shared = Arc::new(Shared::default());
+            let mut pipeline = Pipeline::new(48_000.0, 512, None, shared.clone()).unwrap();
+            shared.set_background(1.0);
+            let mut sound = chord(48_000);
+            sound[20_000] = broken;
+            for block in sound.chunks_mut(512) {
+                pipeline.process(block);
+            }
+            assert!(sound.iter().all(|s| s.abs() < 2.0), "{broken} came out");
+            let real = chord(4800).iter().map(|s| s * s).sum::<f32>() / 4800.0;
+            assert!((shared.loudness() / real - 1.0).abs() < 0.5, "{broken}");
+        }
     }
 
     #[test]

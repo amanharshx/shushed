@@ -5,6 +5,7 @@ use std::fmt;
 use std::mem::{self, MaybeUninit};
 use std::ptr::{self, NonNull};
 use std::slice;
+use std::sync::{Mutex, PoisonError};
 
 use objc2::AnyThread;
 use objc2::rc::Retained;
@@ -320,14 +321,19 @@ impl Tap {
 
 impl Drop for Tap {
     fn drop(&mut self) {
-        // SAFETY: created in `new` and destroyed once.
-        unsafe { AudioHardwareDestroyProcessTap(self.id) };
+        // After a restart of macOS's audio service, all of this is gone, and the number may belong to a new tap.
+        let uid = string("reading the tap's id", self.id, kAudioTapPropertyUID);
+        if uid.is_ok_and(|uid| uid == self.uid) {
+            // SAFETY: created in `new` and destroyed once.
+            unsafe { AudioHardwareDestroyProcessTap(self.id) };
+        }
     }
 }
 
 /// A private device that reads taps and plays to a real output in one callback, on that output's clock.
 pub struct Aggregate {
     pub id: AudioObjectID,
+    uid: Retained<NSString>,
     /// The output's own inputs (a headset's microphone). They come before the taps in the callback's input.
     hardware_inputs: usize,
     taps: usize,
@@ -360,11 +366,7 @@ impl Aggregate {
             })
             .collect();
         let name = NSString::from_str("Vaccuum BG");
-        let uid = NSString::from_str(&format!(
-            "dev.vaccuum-bg.{}.{}",
-            std::process::id(),
-            taps[0].id
-        ));
+        let uid = NSString::from_str(&format!("dev.vaccuum-bg.{}", taps[0].uid));
         let sub_devices = NSArray::from_retained_slice(&[sub_device]);
         let sub_taps = NSArray::from_retained_slice(&sub_taps);
         let description = NSDictionary::<NSString, AnyObject>::from_slices(
@@ -397,6 +399,7 @@ impl Aggregate {
         })?;
         let this = Self {
             id,
+            uid,
             hardware_inputs,
             taps: taps.len(),
         };
@@ -443,8 +446,11 @@ impl Aggregate {
 
 impl Drop for Aggregate {
     fn drop(&mut self) {
-        // SAFETY: created in `new` and destroyed once.
-        unsafe { AudioHardwareDestroyAggregateDevice(self.id) };
+        // As for the tap, the number may belong to another device by now.
+        if device_uid(self.id).is_ok_and(|uid| uid == self.uid) {
+            // SAFETY: created in `new` and destroyed once.
+            unsafe { AudioHardwareDestroyAggregateDevice(self.id) };
+        }
     }
 }
 
@@ -497,7 +503,8 @@ type Callback = Box<dyn FnMut(Cycle) + Send>;
 
 struct Context {
     first_tap: usize,
-    callback: Callback,
+    /// Locked by the audio thread, which never waits for it, and once more to end the playback.
+    callback: Mutex<Option<Callback>>,
 }
 
 /// A running audio callback. Dropping it stops the callback, then frees it, then the device, then the taps.
@@ -508,17 +515,20 @@ pub struct Playback {
     pub taps: Vec<Tap>,
 }
 
-// SAFETY: the context is only touched by the audio thread while running, and by `drop` after it has stopped.
+// SAFETY: the context is shared with the audio thread through a lock.
 unsafe impl Send for Playback {}
 
 impl Playback {
     /// `callback` runs on the audio thread, from the first time a tapped app makes a sound. It must not allocate, lock
     /// or wait.
     pub fn start(taps: Vec<Tap>, device: Aggregate, callback: Callback) -> Result<Self> {
-        let context = Box::into_raw(Box::new(Context {
+        let context = Box::new(Context {
             first_tap: device.hardware_inputs,
-            callback,
-        }));
+            callback: Mutex::new(Some(callback)),
+        });
+        // The first lock allocates memory, which the audio thread must not do.
+        drop(context.callback.lock());
+        let context = Box::into_raw(context);
         let mut this = Self {
             id: None,
             context,
@@ -595,14 +605,20 @@ impl Playback {
 
 impl Drop for Playback {
     fn drop(&mut self) {
-        // SAFETY: the context is freed only once macOS confirms the callback is gone.
+        // SAFETY: the context is freed only once macOS confirms the callback is gone. If the audio service has lost the
+        // device, it never does. Then an empty context stays behind.
         unsafe {
-            let mut removed = true;
             if self.id.is_some() {
                 AudioDeviceStop(self.device.id, self.id);
-                removed = AudioDeviceDestroyIOProcID(self.device.id, self.id) == 0;
             }
-            if removed {
+            let callback = &(*self.context).callback;
+            drop(
+                callback
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .take(),
+            );
+            if self.id.is_none() || AudioDeviceDestroyIOProcID(self.device.id, self.id) == 0 {
                 drop(Box::from_raw(self.context));
             }
         }
@@ -620,7 +636,13 @@ unsafe extern "C-unwind" fn run_cycle(
 ) -> i32 {
     // SAFETY: Core Audio passes valid lists and times for the length of the call, and the context `start` registered.
     unsafe {
-        let context = &mut *context.cast::<Context>();
+        let context = &*context.cast::<Context>();
+        let Ok(mut callback) = context.callback.try_lock() else {
+            return 0;
+        };
+        let Some(callback) = callback.as_mut() else {
+            return 0;
+        };
         let input = slice::from_raw_parts(
             (&raw const (*input.as_ptr()).mBuffers).cast(),
             input.as_ref().mNumberBuffers as usize,
@@ -629,7 +651,7 @@ unsafe extern "C-unwind" fn run_cycle(
             (&raw mut (*output.as_ptr()).mBuffers).cast(),
             output.as_ref().mNumberBuffers as usize,
         );
-        (context.callback)(Cycle {
+        callback(Cycle {
             taps: input.get(context.first_tap..).unwrap_or(&[]),
             output,
             delay: plays.as_ref().mSampleTime - captured.as_ref().mSampleTime,
