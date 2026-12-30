@@ -3,6 +3,9 @@
 //! A browser plays through a helper process, and Safari through a system one. macOS knows which app each of them works
 //! for, so all of an app's processes are listed as one.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::ffi::{CStr, c_char, c_void};
 use std::mem;
 
@@ -11,6 +14,7 @@ use objc2_app_kit::{NSApplicationActivationPolicy, NSRunningApplication};
 
 use crate::hal::{self, AudioObject};
 
+#[derive(Clone)]
 pub struct App {
     /// The bundle identifier, such as `com.google.Chrome`. Stays the same between launches.
     pub id: String,
@@ -20,44 +24,58 @@ pub struct App {
     pub running: Retained<NSRunningApplication>,
 }
 
+thread_local! {
+    /// The app behind each process. It never changes, and asking macOS again every second would hold up the window.
+    static OWNERS: RefCell<HashMap<AudioObject, App>> = RefCell::default();
+}
+
 /// Apps that use sound, by name. This one is left out, and so are background parts of macOS.
 pub fn list() -> hal::Result<Vec<App>> {
-    let mut apps: Vec<App> = Vec::new();
-    for process in hal::processes()? {
-        let Ok(pid) = hal::process_id(process) else {
-            continue;
-        };
-        let owner = responsible_for(pid);
-        if owner == std::process::id() as i32 {
-            continue;
-        }
-        let Some(running) = NSRunningApplication::runningApplicationWithProcessIdentifier(owner)
-        else {
-            continue;
-        };
-        if running.activationPolicy() == NSApplicationActivationPolicy::Prohibited {
-            continue;
-        }
-        let (Some(id), Some(name)) = (running.bundleIdentifier(), running.localizedName()) else {
-            continue;
-        };
-        let (id, playing) = (id.to_string(), hal::is_playing(process));
-        match apps.iter_mut().find(|app| app.id == id) {
-            Some(app) => {
-                app.playing |= playing;
-                app.processes.push(process);
+    let processes = hal::processes()?;
+    OWNERS.with_borrow_mut(|owners| {
+        owners.retain(|process, _| processes.contains(process));
+        let mut apps: Vec<App> = Vec::new();
+        for process in processes {
+            let owner = match owners.entry(process) {
+                Entry::Occupied(known) => known.into_mut(),
+                Entry::Vacant(new) => match owner_of(process) {
+                    Some(app) => new.insert(app),
+                    None => continue,
+                },
+            };
+            let playing = hal::is_playing(process);
+            match apps.iter_mut().find(|app| app.id == owner.id) {
+                Some(app) => {
+                    app.playing |= playing;
+                    app.processes.push(process);
+                }
+                None => apps.push(App {
+                    playing,
+                    processes: vec![process],
+                    ..owner.clone()
+                }),
             }
-            None => apps.push(App {
-                id,
-                name: name.to_string(),
-                playing,
-                processes: vec![process],
-                running,
-            }),
         }
+        apps.sort_by_key(|app| app.name.to_lowercase());
+        Ok(apps)
+    })
+}
+
+/// The app that a process works for, unless it is this one or a background part of macOS.
+fn owner_of(process: AudioObject) -> Option<App> {
+    let owner = responsible_for(hal::process_id(process).ok()?);
+    let running = NSRunningApplication::runningApplicationWithProcessIdentifier(owner)?;
+    let background = running.activationPolicy() == NSApplicationActivationPolicy::Prohibited;
+    if background || owner == std::process::id() as i32 {
+        return None;
     }
-    apps.sort_by_key(|app| app.name.to_lowercase());
-    Ok(apps)
+    Some(App {
+        id: running.bundleIdentifier()?.to_string(),
+        name: running.localizedName()?.to_string(),
+        playing: false,
+        processes: Vec::new(),
+        running,
+    })
 }
 
 /// The process that `pid` works for, or `pid` itself. Activity Monitor groups processes the same way.

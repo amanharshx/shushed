@@ -240,6 +240,7 @@ impl App {
     fn launch(&self) {
         let parts = self.ivars();
         let mtm = self.mtm();
+        quit_other_copies();
         let app = NSApplication::sharedApplication(mtm);
         let (main_menu, menu_bar) = menus(mtm, self);
         app.setMainMenu(Some(&main_menu));
@@ -374,8 +375,10 @@ impl App {
                 heard.push(app.id.clone());
             }
             if heard.contains(&app.id) {
+                let shown = parts.apps.borrow();
+                let shown = shown.iter().find(|row| row.id == app.id);
                 rows.push(Row {
-                    icon: app.running.icon(),
+                    icon: shown.map_or_else(|| app.running.icon(), |row| row.icon.clone()),
                     playing: app.playing,
                     filtered,
                     id: app.id,
@@ -634,6 +637,20 @@ fn menus(mtm: MainThreadMarker, target: &AnyObject) -> (Retained<NSMenu>, MenuBa
             modes: [a, b, c, d, e, f],
         },
     )
+}
+
+/// Two copies, such as one opened at login and one just built, would filter each other's sound and never stop echoing. The
+/// one that was opened last stays.
+fn quit_other_copies() {
+    let this = NSRunningApplication::currentApplication();
+    let Some(name) = this.bundleIdentifier() else {
+        return;
+    };
+    for copy in NSRunningApplication::runningApplicationsWithBundleIdentifier(&name) {
+        if copy.processIdentifier() != this.processIdentifier() {
+            copy.terminate();
+        }
+    }
 }
 
 /// The app's symbol for the menu bar. As a template, macOS draws it in the right colour for the wallpaper behind it.
