@@ -17,11 +17,20 @@ Grey is what plays. Red is what you hear.
 
 Vaccuum BG takes the music and noise out of whatever your Mac is playing, before the sound reaches your ears. It works with every app and browser and runs 65 ms behind the video, or 112 ms if you want only the main speaker. Everything happens on your Mac: nothing is saved, and nothing is sent anywhere.
 
-[Run it](#run-it) · [Use it](#use-it) · [How well it works](#how-well-it-works) · [How it works](#how-it-works) · [Check it yourself](#check-it-yourself)
+[Get it](#get-it) · [Use it](#use-it) · [How well it works](#how-well-it-works) · [How it works](#how-it-works) · [Check it yourself](#check-it-yourself)
 
-## Run it
+## Get it
 
-There is no download yet, so you build the app yourself. You need macOS 14.4 or later and two free tools: Xcode's command line tools (`xcode-select --install`) and [Rust](https://rustup.rs) 1.92 or later.
+You need a Mac with Apple silicon (M1 or later) and macOS 14.4 or later.
+
+1. Download `Vaccuum-BG.zip` from the [latest release](https://github.com/amanharshx/vaccuum-bg/releases/latest), open it, and drag **Vaccuum BG** to Applications.
+2. Open the app. Apple has not checked it, so macOS refuses the first time. Press **Done**.
+3. In System Settings, go to **Privacy & Security**, scroll down to **Security**, and press **Open Anyway**.
+4. Press **Continue** in the window, and allow the app to record system audio.
+
+### Build it yourself
+
+You also need Xcode's command line tools (`xcode-select --install`) and [Rust](https://rustup.rs) 1.92 or later.
 
 ```bash
 git clone https://github.com/amanharshx/vaccuum-bg.git
@@ -30,9 +39,7 @@ cd vaccuum-bg
 open "target/Vaccuum BG.app"
 ```
 
-The first build also downloads the speaker model (32 MB). When you press **Continue** in the window, macOS asks for permission to record system audio. If your Mac has no signing certificate, macOS asks again after every build.
-
-To keep the app, drag `Vaccuum BG.app` from the `target` folder to Applications.
+The first build also downloads the speaker model (32 MB). If your Mac has no signing certificate, macOS asks for the audio permission again after every build.
 
 ## Use it
 
@@ -56,21 +63,25 @@ For the first 3 to 6 seconds of talking you hear everyone. After that, only the 
 
 - Someone new who is as loud as the main speaker is heard within a second. A quieter voice has to talk alone for up to 5 seconds first.
 - A quieter voice that fills the main speaker's short pauses counts as background and is not played.
-- After a pause you hear everyone until someone the app knows has talked for almost a second. In a new video that takes the first few seconds again. **Choose Speaker Again** forgets everyone.
+- After a pause you hear everyone until someone the app knows has talked for two thirds of a second. In a new video that takes the first few seconds again. **Choose Speaker Again** forgets everyone.
 
 ## How well it works
 
-Measured on an M4 MacBook Air with audiobook voices mixed with music. The numbers say how much quieter the background is than in the original: "in the pauses" when the speaker is silent, "under the voice" while they talk. 10 dB sounds about half as loud. The first row covers two clips, the others one each.
+The numbers say how much quieter the background is than in the original: "in the pauses" when the speaker is silent, "under the voice" while they talk. 10 dB sounds about half as loud.
 
 | Background | Mode | In the pauses | Under the voice |
 |---|---|---|---|
-| Music, as loud as the voice | Voices | 36 to 46 dB | 13 to 23 dB |
+| Music, 12 dB quieter than the voice | Voices | 33 dB | 17 dB |
+| Music, as loud as the voice | Voices | 37 dB | 23 dB |
+| Music, 6 dB louder than the voice | Voices | 36 dB | 27 dB |
 | A second person, 6 dB quieter | Main Speaker | 61 dB | 20 dB |
 | A second person and music, 3 dB quieter | Main Speaker | 52 dB | 17 dB |
 | A song with singing, 5 dB quieter | Main Speaker | 16 dB | 20 dB |
 | A song with singing, as loud as the voice | Main Speaker | 5 dB | 9 dB |
 
-Voices keeps singing and other people, because they are voices too. In Main Speaker, singing comes back when the speaker is silent for 3 to 5 seconds.
+Each music row is the middle value of 12 clips with different people reading, over five pieces of music. In Main Speaker, music gets 40 to 47 dB quieter in the pauses. The other rows are one clip each. Loud music costs some of the voice: when both are equally loud, 5 % of it ends up more than 10 dB too quiet, and with music 6 dB louder 14 %.
+
+Voices keeps singing and other people, because they are voices too. In Main Speaker, singing comes back when the speaker is silent: after 3 to 5 seconds if it is quieter, and within a second if it is as loud.
 
 Conversations are harder, because a mode that follows people can lose some of what they say. On 23 test scenes with 660 seconds of speech (interviews, quick turns, three people, someone who keeps saying "mm", laughter and applause, people and songs in the background), Main Speaker loses 60 seconds and Voices 39. A moment counts as lost when the voice is more than 10 dB too quiet, which also happens where louder sound covers it.
 
@@ -82,7 +93,9 @@ Conversations are harder, because a mode that follows people can lose some of wh
 
 This is what macOS counts for the app itself, over 6 seconds and without the window. The window adds about 20 MB, and 0.04 W while you can see it.
 
-**Not tested yet:** Bluetooth headphones, plugging real headphones in or out (so far only simulated: about a third of a second of silence, no music), sleep and wake, and live sound on any Mac other than an M4 MacBook Air with macOS 27. The tests also pass on macOS 15.
+All of this was measured on an M4 MacBook Air with macOS 27. The app also passes a full trial on virtual Macs with macOS 15 and 26. There it follows a change of the sound output in under a second, and recovers by itself when macOS restarts its audio service.
+
+**Not tested yet:** macOS 14, real Bluetooth headphones (their sample rates work), and sleep and wake.
 
 ## How it works
 
@@ -113,6 +126,8 @@ open -n -W "target/Vaccuum BG.app" --stdout log.txt --args selftest "$PWD/clip.w
 ```
 
 The self-test writes `original.wav` and `voice.wav`, recorded side by side. The shift between them is the delay. This is how the delays above were measured.
+
+Before a release, GitHub tries the finished app on fresh Macs with macOS 15 and 26. It answers the permission prompt, plays a clip in Chrome, uses both modes, changes the sound output, quits at many moments, and measures how much music is left (`scripts/clean-mac.py`).
 
 ## Credits
 
