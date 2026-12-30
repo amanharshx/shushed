@@ -183,6 +183,10 @@ prompt = 'process "UserNotificationCenter"'
 wait_for("permission prompt", lambda: "Allow" in on_screen("get name of every button of window 1", prompt))
 on_screen('click button "Allow" of window 1', prompt)
 wait_for("ready", lambda: "Ready" in texts())
+on_screen('set value of attribute "AXMinimized" of window 1 to true')
+time.sleep(1)
+run("open", APP)
+wait_for("a minimized window comes back", lambda: on_screen('get value of attribute "AXMinimized" of window 1') == "false")
 
 (OUT / "page.html").write_text('<title>A video</title><audio src="clip.wav" autoplay controls></audio>')
 # Otherwise macOS asks whether to open an app from the internet, and waits.
