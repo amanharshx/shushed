@@ -4,8 +4,10 @@
 //! would go quiet with no error. macOS has no public call to ask, so this uses the private ones (the TCC framework).
 //! If a future macOS drops them the answer is `Unknown`, and macOS shows its own prompt when capture starts.
 
+use std::env;
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::mem;
+use std::process::{Command, Stdio};
 use std::sync::mpsc;
 
 use block2::{DynBlock, RcBlock};
@@ -44,6 +46,23 @@ fn tcc(name: &CStr) -> Option<*mut c_void> {
 }
 
 pub fn check() -> Permission {
+    match answer() {
+        // macOS keeps telling a running app "no", even after the user has allowed it. A new process hears the truth.
+        Permission::Denied if a_new_process_is_allowed() => Permission::Allowed,
+        answer => answer,
+    }
+}
+
+fn a_new_process_is_allowed() -> bool {
+    env::current_exe().is_ok_and(|this| {
+        let mut question = Command::new(this);
+        let answer = question.arg("allowed").stderr(Stdio::null()).status();
+        answer.is_ok_and(|status| status.success())
+    })
+}
+
+/// What macOS says to this process.
+pub fn answer() -> Permission {
     type Preflight = unsafe extern "C" fn(*const NSString, *const c_void) -> c_int;
     let Some(symbol) = tcc(c"TCCAccessPreflight") else {
         return Permission::Unknown;
