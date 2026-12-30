@@ -498,9 +498,9 @@ impl Cycle<'_> {
     /// Plays one channel on the two speakers for stereo sound and keeps the rest silent.
     pub fn play(&mut self, voice: &[f32]) {
         let all: usize = self.output.iter().map(|b| b.mNumberChannels as usize).sum();
-        // Never silent, whatever a driver says.
+        // Never silent and never on one side only, whatever a driver says.
         let speakers = match self.speakers {
-            [left, right] if left < all || right < all => [left, right],
+            [left, right] if left != right && left.max(right) < all => [left, right],
             _ => [0, 1],
         };
         let mut before = 0;
@@ -792,6 +792,8 @@ mod tests {
             (vec![2, 2], [2, 3], vec![2, 3]),
             (vec![1], [0, 1], vec![0]),
             (vec![2], [6, 7], vec![0, 1]),
+            (vec![2], [0, 0], vec![0, 1]),
+            (vec![2], [1, 2], vec![0, 1]),
         ] {
             let mut sound: Vec<Vec<f32>> = streams.iter().map(|n| vec![9.0; n * 3]).collect();
             let mut output: Vec<AudioBuffer> = sound

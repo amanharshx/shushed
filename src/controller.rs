@@ -267,14 +267,14 @@ impl Controller {
             wait(engine::WARM_UP, || {
                 still_wanted() && engine.is_on_current_output()
             });
-            if !still_wanted() {
-                return Ok(None);
-            }
-            if !engine.is_on_current_output() {
+            if still_wanted() && !engine.is_on_current_output() {
                 // Too late for this output. The old filter goes silent, and a new one starts on the right one.
                 let _ = self.commands.send(Command::OutputChanged);
                 return Ok(None);
             }
+        }
+        if !still_wanted() {
+            return Ok(None);
         }
         // The slider may have moved since this filter was made.
         engine.shared.set_background(self.background());

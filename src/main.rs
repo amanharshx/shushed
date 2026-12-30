@@ -45,18 +45,12 @@ fn main() {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let result = match args.as_slice() {
         ["permission"] => leave(permission::answer() as i32),
-        ["apps"] => {
-            for app in apps::list().unwrap_or_default() {
-                println!(
-                    "{} {} ({}) {:?}",
-                    if app.playing { "playing" } else { "quiet  " },
-                    app.name,
-                    app.id,
-                    app.processes
-                );
+        ["apps"] => apps::list().map_err(Into::into).map(|apps| {
+            for app in apps {
+                let state = if app.playing { "playing" } else { "quiet  " };
+                println!("{state} {} ({}) {:?}", app.name, app.id, app.processes);
             }
-            Ok(())
-        }
+        }),
         [] => controller::Controller::start(models())
             .map(app::run)
             .map_err(Into::into),
