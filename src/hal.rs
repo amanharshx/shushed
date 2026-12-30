@@ -180,6 +180,23 @@ fn input_streams(device: AudioObjectID) -> Result<usize> {
     .map(|s| s.len())
 }
 
+/// The two channels that an output plays stereo sound on, counted from 0. People with more than two choose them in
+/// Audio MIDI Setup.
+fn stereo_channels(output: AudioObjectID) -> [usize; 2] {
+    // SAFETY: documented as two UInt32.
+    unsafe {
+        get::<[u32; 2]>(
+            "reading the stereo channels",
+            output,
+            kAudioDevicePropertyPreferredChannelsForStereo,
+            kAudioObjectPropertyScopeOutput,
+        )
+    }
+    .map_or([0, 1], |pair| {
+        pair.map(|channel| channel.max(1) as usize - 1)
+    })
+}
+
 /// Every process that macOS knows to use sound, playing or not.
 pub fn processes() -> Result<Vec<AudioObjectID>> {
     list(
@@ -337,6 +354,8 @@ pub struct Aggregate {
     /// The output's own inputs (a headset's microphone). They come before the taps in the callback's input.
     hardware_inputs: usize,
     taps: usize,
+    /// See `stereo_channels`.
+    speakers: [usize; 2],
 }
 
 impl Aggregate {
@@ -402,6 +421,7 @@ impl Aggregate {
             uid,
             hardware_inputs,
             taps: taps.len(),
+            speakers: stereo_channels(output),
         };
         // If the layout is not what we expect, a microphone could be mistaken for the tap. Don't start.
         if input_streams(id)? != hardware_inputs + taps.len() {
@@ -458,6 +478,7 @@ impl Drop for Aggregate {
 pub struct Cycle<'a> {
     taps: &'a [AudioBuffer],
     output: &'a mut [AudioBuffer],
+    speakers: [usize; 2],
     /// Samples between capturing the sound in the taps and playing what we put in the output.
     pub delay: f64,
 }
@@ -474,13 +495,22 @@ impl Cycle<'_> {
         }
     }
 
-    /// Plays one channel on the first two speakers of every output stream and keeps the rest silent.
+    /// Plays one channel on the two speakers for stereo sound and keeps the rest silent.
     pub fn play(&mut self, voice: &[f32]) {
-        for buffer in self
-            .output
-            .iter_mut()
-            .filter(|b| !b.mData.is_null() && b.mNumberChannels > 0)
-        {
+        let all: usize = self.output.iter().map(|b| b.mNumberChannels as usize).sum();
+        // Never silent, whatever a driver says.
+        let speakers = match self.speakers {
+            [left, right] if left < all || right < all => [left, right],
+            _ => [0, 1],
+        };
+        let mut before = 0;
+        for buffer in self.output.iter_mut() {
+            let channels = buffer.mNumberChannels as usize;
+            let here = speakers.map(|speaker| speaker.wrapping_sub(before));
+            before += channels;
+            if buffer.mData.is_null() || channels == 0 {
+                continue;
+            }
             // SAFETY: as in `tap`, and output buffers are ours to write.
             let samples = unsafe {
                 slice::from_raw_parts_mut(
@@ -489,11 +519,12 @@ impl Cycle<'_> {
                 )
             };
             samples.fill(0.0);
-            for (frame, sample) in samples
-                .chunks_exact_mut(buffer.mNumberChannels as usize)
-                .zip(voice)
-            {
-                frame.iter_mut().take(2).for_each(|out| *out = *sample);
+            for (frame, sample) in samples.chunks_exact_mut(channels).zip(voice) {
+                for speaker in here {
+                    if let Some(out) = frame.get_mut(speaker) {
+                        *out = *sample;
+                    }
+                }
             }
         }
     }
@@ -503,6 +534,7 @@ type Callback = Box<dyn FnMut(Cycle) + Send>;
 
 struct Context {
     first_tap: usize,
+    speakers: [usize; 2],
     /// Locked by the audio thread, which never waits for it, and once more to end the playback.
     callback: Mutex<Option<Callback>>,
 }
@@ -524,6 +556,7 @@ impl Playback {
     pub fn start(taps: Vec<Tap>, device: Aggregate, callback: Callback) -> Result<Self> {
         let context = Box::new(Context {
             first_tap: device.hardware_inputs,
+            speakers: device.speakers,
             callback: Mutex::new(Some(callback)),
         });
         // The first lock allocates memory, which the audio thread must not do.
@@ -654,6 +687,7 @@ unsafe extern "C-unwind" fn run_cycle(
         callback(Cycle {
             taps: input.get(context.first_tap..).unwrap_or(&[]),
             output,
+            speakers: context.speakers,
             delay: plays.as_ref().mSampleTime - captured.as_ref().mSampleTime,
         });
     }
@@ -742,4 +776,48 @@ unsafe extern "C-unwind" fn property_changed(
     // SAFETY: the pointer `Watch::new` registered, never freed.
     unsafe { (*changed.cast::<Changed>())() };
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sound_goes_to_the_two_channels_chosen_for_stereo() {
+        for (streams, speakers, expected) in [
+            (vec![2], [0, 1], vec![0, 1]),
+            (vec![8], [0, 1], vec![0, 1]),
+            (vec![4], [2, 3], vec![2, 3]),
+            (vec![2, 2], [0, 1], vec![0, 1]),
+            (vec![2, 2], [2, 3], vec![2, 3]),
+            (vec![1], [0, 1], vec![0]),
+            (vec![2], [6, 7], vec![0, 1]),
+        ] {
+            let mut sound: Vec<Vec<f32>> = streams.iter().map(|n| vec![9.0; n * 3]).collect();
+            let mut output: Vec<AudioBuffer> = sound
+                .iter_mut()
+                .zip(&streams)
+                .map(|(samples, channels)| AudioBuffer {
+                    mNumberChannels: *channels as u32,
+                    mDataByteSize: samples.len() as u32 * 4,
+                    mData: samples.as_mut_ptr().cast(),
+                })
+                .collect();
+            let mut cycle = Cycle {
+                taps: &[],
+                output: &mut output,
+                speakers,
+                delay: 0.0,
+            };
+            cycle.play(&[0.1, 0.2, 0.3]);
+            let last: Vec<f32> = sound
+                .iter()
+                .zip(&streams)
+                .flat_map(|(samples, channels)| samples[samples.len() - channels..].to_vec())
+                .collect();
+            let heard: Vec<usize> = (0..last.len()).filter(|at| last[*at] == 0.3).collect();
+            assert_eq!(heard, expected, "{streams:?}, {speakers:?}");
+            assert!(last.iter().all(|s| *s == 0.3 || *s == 0.0), "{last:?}");
+        }
+    }
 }
