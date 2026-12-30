@@ -119,7 +119,7 @@ impl Stream {
                 "c" => TensorRef::from_array_view((STATE, self.cell.as_slice()))?,
             ])?;
             let (_, frames) = outputs["frames"].try_extract_tensor::<f32>()?;
-            for frame in frames.chunks_exact(WINDOW) {
+            for frame in frames.as_chunks::<WINDOW>().0 {
                 let (now, next) = frame.split_at(HOP);
                 let skip = mem::take(&mut self.skip);
                 out.extend((skip..HOP).map(|i| (self.tail[i] + now[i]) * self.level[i] * GAIN));

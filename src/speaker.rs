@@ -547,11 +547,10 @@ struct History {
 impl History {
     fn add(&mut self, sound: &[f32]) {
         self.sound.extend(sound);
-        self.energies.extend(
-            self.sound[self.energies.len() * FRAME..]
-                .chunks_exact(FRAME)
-                .map(energy),
-        );
+        let new = self.sound[self.energies.len() * FRAME..]
+            .as_chunks::<FRAME>()
+            .0;
+        self.energies.extend(new.iter().map(|frame| energy(frame)));
         self.drop(self.energies.len().saturating_sub(HISTORY));
     }
 
