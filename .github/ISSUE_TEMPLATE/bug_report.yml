@@ -1,0 +1,43 @@
+name: Bug report
+description: Something sounds wrong or does not work
+labels: ["bug"]
+body:
+  - type: input
+    id: mac
+    attributes:
+      label: Your Mac and macOS
+      placeholder: "M2 MacBook Air, macOS 26.1"
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version of Vacuum BG
+      description: In the menu, under About Vacuum BG
+      placeholder: "0.3.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Mode
+      options:
+        - Voices
+        - Main Speaker
+        - "Off"
+    validations:
+      required: true
+  - type: input
+    id: output
+    attributes:
+      label: Where the sound comes out
+      placeholder: "Built-in speakers, AirPods Pro, USB headset, ..."
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+      description: What was playing, and in which app? If it is about sound, a link to the video and the time in it help most.
+    validations:
+      required: true
