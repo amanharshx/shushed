@@ -6,6 +6,9 @@
 # APPLE_CERTIFICATE: a "Developer ID Application" certificate with its key, as a .p12 file in base64
 # APPLE_CERTIFICATE_PASSWORD: the password of that file
 # APPLE_API_KEY, APPLE_API_KEY_ID, APPLE_API_ISSUER: an App Store Connect key (the .p8 text), its id and its issuer
+#
+# Once this repository is public, a release also updates the Homebrew tap. That needs one more secret:
+# TAP_GITHUB_TOKEN: a GitHub token that may start workflows in amanharshx/homebrew-tap
 name: release
 
 on:
@@ -116,3 +119,32 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+
+  homebrew:
+    needs: publish
+    # Homebrew cannot download from a private repository.
+    if: github.event_name == 'push' && !github.event.repository.private
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions: {}
+    steps:
+      # The tap's own workflow downloads the app, computes its checksum and commits both.
+      - name: Update the Homebrew tap and wait for it
+        run: |
+          if [[ -z "$GH_TOKEN" ]]; then
+            echo "::error::The app is published, but Homebrew still has the old version: the secret TAP_GITHUB_TOKEN is missing."
+            exit 1
+          fi
+          gh workflow run update-tap.yml -f cask=vacuum-bg -f version="$GITHUB_REF_NAME" -f request_id="$REQUEST_ID"
+          for _ in {1..24}; do
+            sleep 5
+            run="$(gh run list --workflow update-tap.yml --event workflow_dispatch --limit 20 --json databaseId,displayTitle \
+              --jq '[.[] | select(.displayTitle | contains(env.REQUEST_ID))][0].databaseId // empty')"
+            [[ -z "$run" ]] || exec gh run watch "$run" --exit-status --interval 10
+          done
+          echo "::error::The tap did not start its update within two minutes."
+          exit 1
+        env:
+          GH_TOKEN: ${{ secrets.TAP_GITHUB_TOKEN }}
+          GH_REPO: amanharshx/homebrew-tap
+          REQUEST_ID: vacuum-bg-${{ github.ref_name }}-${{ github.run_id }}-${{ github.run_attempt }}
