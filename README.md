@@ -4,7 +4,7 @@
 
 # Shushed
 
-**Hear the voice, not the music. In any app on your Mac, live.**
+**Removes background music and noise from any app on your Mac, live.**
 
 [![CI](https://github.com/amanharshx/shushed/actions/workflows/ci.yml/badge.svg)](https://github.com/amanharshx/shushed/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/amanharshx/shushed)](https://github.com/amanharshx/shushed/releases/latest)
@@ -12,22 +12,22 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/readme/demo-dark.webp">
-  <img src="assets/readme/demo-light.webp" width="440" alt="The app's window while a video plays. Grey bars show everything that plays, red bars show the voice that is left.">
+  <img src="assets/readme/demo-light.webp" width="440" alt="The app's window while a video plays. Grey bars show everything that plays, and red bars show the voice that is left.">
 </picture>
 
-Grey is what plays. Red is what you hear.
+The grey bars show what is playing. The red bars show what you hear.
 
 </div>
 
-Shushed takes the music and noise out of whatever your Mac is playing, before the sound reaches your ears. It works with every app and browser and runs 65 ms behind the video, or 112 ms if you want only the main speaker. Everything happens on your Mac: the sound is never saved, and nothing is sent anywhere.
+Shushed captures whatever your Mac is playing, keeps the voices, and plays them 65 ms behind the video. It can also keep only the main speaker, 112 ms behind. It works with any app or browser. Everything runs on your Mac, and the sound is never saved or sent anywhere.
 
 [Get it](#get-it) · [Use it](#use-it) · [How well it works](#how-well-it-works) · [Questions](#questions) · [How it works](#how-it-works) · [Check it yourself](#check-it-yourself)
 
 ## Get it
 
-You need a Mac with Apple silicon (M1 or later) and macOS 14.4 or later. It has been tried on macOS 15, 26 and 27.
+You need a Mac with Apple silicon (M1 or later) and macOS 14.4 or later. Shushed was tested on macOS 15, 26 and 27.
 
-With [Homebrew](https://brew.sh), run this and then open **Shushed** from Applications:
+With [Homebrew](https://brew.sh):
 
 ```bash
 brew install --cask amanharshx/tap/shushed
@@ -35,11 +35,11 @@ brew install --cask amanharshx/tap/shushed
 
 Without Homebrew:
 
-1. Download `Shushed.zip` from the [latest release](https://github.com/amanharshx/shushed/releases/latest), open it, and drag **Shushed** to Applications.
-2. Open the app. Apple has not checked it, so macOS refuses the first time. Press **Done**.
+1. Download `Shushed.zip` from the [latest release](https://github.com/amanharshx/shushed/releases/latest), open it, and drag Shushed to Applications.
+2. Open Shushed. Apple has not checked the app, so macOS blocks it the first time. Press **Done**.
 3. In System Settings, go to **Privacy & Security**, scroll down to **Security**, and press **Open Anyway**.
 
-Then press **Continue** in the window. macOS asks whether the app may record system audio, which is its name for hearing what other apps play. Press **Allow**. If you press **Don't Allow**, the window shows you where to change that.
+The first time Shushed opens, press **Continue** in its window. macOS then asks for permission to record system audio. Shushed needs it to capture what other apps play, so press **Allow**. If you pressed **Don't Allow**, the window shows you where to change it.
 
 ### Build it yourself
 
@@ -52,35 +52,36 @@ cd shushed
 open "target/Shushed.app"
 ```
 
-The first build also downloads the speaker model (32 MB). If your Mac has no signing certificate, macOS asks for the audio permission again after every build.
+The first build downloads the 32 MB speaker model. If your Mac has no signing certificate, macOS asks for the audio permission again after every build.
 
 ## Use it
 
-| Mode | What you hear | Behind the video |
+| Mode | What you hear | Delay |
 |---|---|---|
-| **Off** | Everything, untouched | |
-| **Voices** | Every voice, without music or noise | 65 ms |
-| **Main Speaker** | The main speaker and whoever they talk with, without singing or voices in the background | 112 ms |
+| Off | Everything, unchanged | none |
+| Voices | Every voice, without music or noise | 65 ms |
+| Main Speaker | The main speaker and the person they talk with, without singing or background voices | 112 ms |
 
-People usually notice when sound is more than 125 ms late, so the voice still matches the lips.
+In the tests behind [ITU-R BT.1359](https://www.itu.int/rec/R-REC-BT.1359/en), viewers noticed late sound from about 125 ms. Both modes stay below that, so the voice still matches the lips.
 
-- The **Background** slider leaves some of the music in, if you like.
-- **Apps** lists what has been playing. Switch an app off there and it keeps its own sound.
-- **Hold to Hear the Original** brings everything back for as long as you hold it.
+- **Background** mixes part of the original sound back in.
+- **Apps** lists the apps that have played sound. Turn one off there to hear it unfiltered.
+- **Hold to Hear the Original** plays the original sound for as long as you hold it.
 - **⌃⌘V** turns the filter on and off from any app.
-- Close the window, and the app keeps working from its menu bar item. Quit it there too.
+- Shushed keeps running in the menu bar after you close the window. You can quit it there.
 
 ### Main Speaker
 
-For the first 3 to 6 seconds of talking you hear everyone. After that, only the people in front, up to two at a time:
+For the first 3 to 6 seconds of speech you hear everyone. After that you hear the main speaker and one person who takes turns with them.
 
-- Someone new who is as loud as the main speaker is heard within a second. A quieter voice has to talk alone for 1 to 5 seconds first: the quieter, the longer.
-- A quieter voice that fills the main speaker's short pauses counts as background and is not played.
-- After a pause you hear everyone until someone the app knows has talked for two thirds of a second. In a new video that takes the first few seconds again. **Choose Speaker Again**, in the window and in the menus, forgets everyone.
+- You hear a new person within a second if they are as loud as the main speaker. Someone quieter has to talk alone for 1 to 5 seconds first. The quieter they are, the longer it takes.
+- A quieter voice that keeps talking in the main speaker's short pauses counts as background and is removed.
+- If nothing plays for a second, you hear everyone again. This ends when someone Shushed already follows has talked for two thirds of a second. With new speakers, for example in another video, it takes 3 to 6 seconds again.
+- **Choose Speaker Again**, in the window and the menus, starts over.
 
 ## How well it works
 
-The numbers say how much quieter the background is than in the original: "in the pauses" when the speaker is silent, "under the voice" while they talk. 10 dB sounds about half as loud.
+The table shows how much quieter Shushed makes the background. "In the pauses" means while the speaker is silent, and "under the voice" means while they talk. A sound that is 10 dB quieter seems about half as loud.
 
 | Background | Mode | In the pauses | Under the voice |
 |---|---|---|---|
@@ -92,78 +93,82 @@ The numbers say how much quieter the background is than in the original: "in the
 | A song with singing, 5 dB quieter | Main Speaker | 16 dB | 20 dB |
 | A song with singing, as loud as the voice | Main Speaker | 5 dB | 9 dB |
 
-Each music row is the middle value of 12 clips with different people reading, over five pieces of music. In Main Speaker, music gets 37 to 45 dB quieter in the pauses. The other rows are one clip each. Loud music costs some of the voice: when both are equally loud, 5 % of it ends up more than 10 dB too quiet, and with music 6 dB louder 13 %.
+Each music row is the median of 12 clips, with 12 different readers and five pieces of music. The other rows are one clip each. In Main Speaker, music gets 37 to 45 dB quieter in the pauses.
 
-Voices keeps singing and other people, because they are voices too. In Main Speaker, singing comes back when the speaker is silent, as for any other voice: within a second if it is as loud, and after up to 5 seconds if it is quieter.
+When the music is loud, Shushed also removes some of the voice. With music as loud as the voice, 5% of the voice ends up more than 10 dB too quiet. With music 6 dB louder, it is 13%.
 
-Conversations are harder, because a mode that follows people can lose some of what they say. On 23 test scenes with 660 seconds of speech (interviews, quick turns, three people, someone who keeps saying "mm", laughter and applause, people and songs in the background), Main Speaker loses 60 seconds and Voices 39. A moment counts as lost when the voice is more than 10 dB too quiet, which also happens where louder sound covers it.
+The Voices mode does not remove singing or other people, because they are voices too. In Main Speaker, singing comes back while the speaker is silent. That takes less than a second if the singing is as loud as the speaker, and up to 5 seconds if it is quieter.
+
+Both modes lose some speech in conversations. The test has 23 scenes with 660 seconds of speech. The scenes include interviews, quick turns, three people, someone who keeps saying "mm", laughter, applause, and people or songs in the background. Main Speaker lost 60 seconds and Voices lost 39. Speech counts as lost when it is more than 10 dB too quiet, which also happens where a louder sound covers it.
 
 | While playing | Power | Memory |
 |---|---|---|
 | Voices | too little to measure | 20 MB |
 | Main Speaker | about 1 W | 165 MB |
 
-Power is how much more the whole processor uses than without the app, read from its own sensor in random turns with and without it. The Mac was in use meanwhile, so this is good to about half a watt. By macOS's own count, Voices uses 0.04 W, and the window as much again while you can see it.
+Power is the extra power that the whole processor uses while Shushed runs. It was read from the processor's own sensor, in runs with and without the app in random order. The Mac was in use during the runs, so the numbers are accurate to about half a watt. macOS itself reports 0.04 W for Voices, and about the same again while the window is visible.
 
-All of this was measured on an M4 MacBook Air with macOS 27. The app also passes a full trial on virtual Macs with macOS 15 and 26. There it follows a change of the sound output within about a second, and recovers by itself when macOS restarts its audio service.
+All of this was measured on an M4 MacBook Air with macOS 27. On GitHub's virtual Macs with macOS 15 and 26, Shushed also switches to a new sound output within about a second and recovers when macOS restarts its audio service.
 
-**Not tested yet:** macOS 14, real Bluetooth headphones (their sample rates work), and sleep and wake.
+Shushed has not been tested on macOS 14, with real Bluetooth headphones, or across sleep and wake. The sample rates of Bluetooth headphones do work.
 
 ## Questions
 
-**Does it record anything?** No. macOS calls it recording because the app has to hear what others play. The sound goes from memory to your speakers and is never written to a file, and the app contains no code that could use the network. Only your settings are kept on your Mac, such as the mode and which apps you switched off. The coloured dot in the menu bar is macOS telling you that an app hears the others.
+**Does it record anything?** No. macOS calls it recording because Shushed captures what other apps play. The sound stays in memory and is never written to a file. The app has no network code. It saves only your settings, such as the mode and the apps you turned off. While an app captures the sound of others, macOS shows a coloured dot in the menu bar.
 
-**What about calls?** It filters what you hear, not your microphone. If the others hear themselves as an echo, switch the call app off in the list. This has not been tested yet.
+**What about calls?** Shushed filters what you hear. It does not use your microphone. If the other people hear an echo of themselves, turn the call app off under **Apps**. Calls have not been tested yet.
 
-**Why is the sound a little late?** Apple's voice isolation needs to hear 56 ms ahead to tell a voice from music. The rest is the way to your speakers, and in Main Speaker a second model.
+**Why is the sound a little late?** Apple's voice isolation needs the next 56 ms of sound to separate a voice from music. Capturing and playing the sound takes about 9 ms more. Main Speaker runs a second model, which adds 47 ms.
 
-**Does it run on Intel Macs?** No. The library that runs the speaker model only exists for Apple silicon.
+**Does it run on Intel Macs?** No. The library that runs the speaker model exists only for Apple silicon.
 
-**Why is it not in the App Store?** To find out whether it may hear other apps, it uses two calls that Apple keeps private. The App Store does not allow them.
+**Why is it not in the App Store?** macOS has no public function that checks this audio permission, so Shushed uses two private ones. The App Store does not allow that.
 
 ## How it works
 
-1. A Core Audio process tap copies what every other app plays and mutes the original. If Shushed quits or crashes, macOS gives the other apps their own sound back.
-2. Apple's voice isolation (`AUSoundIsolation`) removes everything that is not a voice. It gets one channel, because two would add 20 ms.
-3. In Main Speaker, [VoxLock Attunz](https://huggingface.co/KTrox/VoxLock-Attunz) follows each known voice by itself. So the app can tell at any time who is talking, and whether it is someone new. The model runs on its own thread. If it has no answer in time, every voice is played, so the sound never stops.
-4. The voice is played in the same audio callback that captured it.
+1. A Core Audio process tap captures what every other app plays and mutes the original. If Shushed quits or crashes, macOS unmutes the other apps.
+2. Apple's voice isolation, `AUSoundIsolation`, removes everything that is not a voice. It gets mono sound, because stereo would add 20 ms.
+3. In Main Speaker, [VoxLock Attunz](https://huggingface.co/KTrox/VoxLock-Attunz) follows each known voice separately. That shows who is talking and whether it is someone new. The model runs on its own thread. If its answer is late, Shushed plays every voice, so the sound does not drop out.
+4. The audio callback that captured the sound also plays the result.
 
-Switching between Voices and Main Speaker starts a second filter. It runs unheard until it is ready and then fades in, so no music slips through. When nothing has played for 10 seconds the callback pauses, and your Mac can sleep.
+When you switch between Voices and Main Speaker, a second filter starts. It runs silently until it is ready and then fades in, so you do not hear the music in between. After 10 seconds without sound the callback pauses, and your Mac can sleep.
 
-It is written in Rust. The window is AppKit, without a web view.
+Shushed is written in Rust, and its window uses AppKit.
 
 ## Check it yourself
 
-This part is for developers. Build the app first, see [Build it yourself](#build-it-yourself).
+[Build the app](#build-it-yourself) first.
 
 ```bash
 cargo test --release
 
-# Rebuild the music rows of the table above, with voices and music from the internet (needs numpy, scipy and soundfile)
+# Rebuild the music rows of the table. This downloads the voices and
+# the music, and it needs numpy, scipy and soundfile.
 python3 scripts/measure.py
 
 # Filter a file with the same code
 target/release/shushed clean in.wav out.wav --main-speaker
 
-# Draw the window in every state
+# Save a picture of the window in every state
 target/release/shushed preview clip.wav folder
 
-# Measure the live path. Start the clip with a second of silence and you will hear nothing.
+# Measure the live path. You hear nothing if the clip starts with
+# a second of silence.
 open -n -W "target/Shushed.app" --stdout log.txt --args selftest "$PWD/clip.wav" "$PWD" --main-speaker
 ```
 
-The self-test plays the clip, filters it live, and records both side by side as `original.wav` and `voice.wav`. It prints the shift between them, which is the delay.
+The self-test plays the clip, filters it live, and saves both versions as `original.wav` and `voice.wav`. It prints the shift between them, which is the delay.
 
-Before a release, GitHub tries the finished app on fresh Macs with macOS 15 and 26. It answers the permission prompt, plays a clip in Chrome, uses both modes, changes the sound output, quits at many moments, and measures how much music is left (`scripts/clean-mac.py`).
+Before each release, [`scripts/clean-mac.py`](scripts/clean-mac.py) tests the finished app on GitHub's virtual Macs with macOS 15 and 26. It answers the permission prompt, plays a clip in Chrome, uses both modes, changes the sound output, quits the app at many moments, and measures how much music is left.
 
-## Take part
+## Contributing
 
-Found a bug, or have an idea? [Open an issue](https://github.com/amanharshx/shushed/issues/new/choose). [CONTRIBUTING.md](CONTRIBUTING.md) explains how the code is organised, and [SECURITY.md](SECURITY.md) how to report a security problem in private.
+[Open an issue](https://github.com/amanharshx/shushed/issues/new/choose) for bugs and ideas. [CONTRIBUTING.md](CONTRIBUTING.md) explains how the code is organised, and [SECURITY.md](SECURITY.md) explains how to report a security problem in private.
 
 ## License and credits
 
-Shushed is free and open source under the [MIT license](LICENSE).
+Shushed is under the [MIT license](LICENSE).
 
-The speaker model is [VoxLock Attunz](https://huggingface.co/KTrox/VoxLock-Attunz) A50 by Attunz, based on [VoxLock](https://github.com/arbazsiddiqui/voxlock) by Arbaz Siddiqui. Both are Apache-2.0. Before you use the model in something you sell, read its [notice](https://huggingface.co/KTrox/VoxLock-Attunz/blob/main/NOTICE) about the recordings it was trained on. The licenses of everything inside the app are in its menu, under **Licenses**.
+The speaker model is [VoxLock Attunz](https://huggingface.co/KTrox/VoxLock-Attunz) A50 by Attunz. It is based on [VoxLock](https://github.com/arbazsiddiqui/voxlock) by Arbaz Siddiqui. Both are Apache-2.0. Before you use the model in something you sell, read its [notice](https://huggingface.co/KTrox/VoxLock-Attunz/blob/main/NOTICE) about the recordings it was trained on. The app's menu shows the licenses of everything inside it, under **Licenses**.
 
 The measurements use voices from [LibriSpeech](https://www.openslr.org/12) and music from the examples of [librosa](https://librosa.org).
