@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Rebuilds the music rows of the README's table: how much quieter music gets in the pauses and under the voice, and how
+"""Rebuilds the music table in docs/benchmarks.md: how much quieter music gets in the pauses and under the voice, and how
 much of the voice gets lost.
 
 It mixes 12 people reading aloud (LibriSpeech, CC BY 4.0) with five pieces of music (the examples of librosa), quieter

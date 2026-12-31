@@ -30,7 +30,7 @@ GitHub runs the same.
 
 These rules keep the app what it is:
 
-- **Delay comes first.** Nothing may make the sound later without a very good reason. Measure it with the self-test, see [Check it yourself](README.md#check-it-yourself).
+- **Delay comes first.** Nothing may make the sound later without a very good reason. Measure it with the self-test, see [Repeat it yourself](docs/benchmarks.md#repeat-it-yourself).
 - **The audio callback never waits.** No memory allocation, no lock it could wait for, no file, no log.
 - **Nothing is saved and nothing is sent.** The app has no network code.
 - **No raw sound slips through** when the mode, the output or the filter changes.
