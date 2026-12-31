@@ -706,7 +706,7 @@ mod tests {
     }
 
     fn say(voice: &str) -> Vec<f32> {
-        let name = format!("vacuum-bg-test-{}-{voice}.wav", std::process::id());
+        let name = format!("shushed-test-{}-{voice}.wav", std::process::id());
         let file = std::env::temp_dir().join(name);
         let text = "The harbour was quiet that morning, and nobody expected the letter to arrive before noon. "
             .repeat(6);

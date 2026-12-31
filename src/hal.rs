@@ -384,8 +384,8 @@ impl Aggregate {
                 )
             })
             .collect();
-        let name = NSString::from_str("Vacuum BG");
-        let uid = NSString::from_str(&format!("com.amanharshx.vacuumbg.{}", taps[0].uid));
+        let name = NSString::from_str("Shushed");
+        let uid = NSString::from_str(&format!("com.amanharshx.shushed.{}", taps[0].uid));
         let sub_devices = NSArray::from_retained_slice(&[sub_device]);
         let sub_taps = NSArray::from_retained_slice(&sub_taps);
         let description = NSDictionary::<NSString, AnyObject>::from_slices(

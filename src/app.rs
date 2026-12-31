@@ -183,7 +183,7 @@ define_class!(
         fn toggle_login(&self, checkbox: &NSButton) {
             let wanted = checkbox.state() == NSControlStateValueOn;
             if wanted && is_temporary_copy() {
-                self.explain("Move Vacuum BG first", ns_string!("Quit it, drag it to Applications, and open it there. Then it can open at login."));
+                self.explain("Move Shushed first", ns_string!("Quit it, drag it to Applications, and open it there. Then it can open at login."));
                 return self.refresh();
             }
             // SAFETY: plain calls on the service macOS keeps for this app.
@@ -195,7 +195,7 @@ define_class!(
             self.ivars().login.store(status == SMAppServiceStatus::Enabled, Relaxed);
             if wanted && status == SMAppServiceStatus::RequiresApproval {
                 // It was switched off there before, and only the user can switch it on again.
-                self.explain("macOS needs your approval", ns_string!("Turn on Vacuum BG under Open at Login."));
+                self.explain("macOS needs your approval", ns_string!("Turn on Shushed under Open at Login."));
                 // SAFETY: as above.
                 unsafe { SMAppService::openSystemSettingsLoginItems() };
             } else if let Err(error) = result {
@@ -583,10 +583,10 @@ fn menus(mtm: MainThreadMarker, target: &AnyObject) -> (Retained<NSMenu>, MenuBa
         inside
     };
     // Without a target, these go to the app and the window themselves.
-    let app = place("Vacuum BG");
+    let app = place("Shushed");
     add(
         &app,
-        "About Vacuum BG",
+        "About Shushed",
         Some(sel!(orderFrontStandardAboutPanel:)),
         "",
         None,
@@ -594,7 +594,7 @@ fn menus(mtm: MainThreadMarker, target: &AnyObject) -> (Retained<NSMenu>, MenuBa
     let licenses = Some(sel!(openLicenses:));
     add(&app, "Licenses", licenses, "", Some(target));
     line(&app);
-    add(&app, "Hide Vacuum BG", Some(sel!(hide:)), "h", None);
+    add(&app, "Hide Shushed", Some(sel!(hide:)), "h", None);
     let others = add(
         &app,
         "Hide Others",
@@ -612,7 +612,7 @@ fn menus(mtm: MainThreadMarker, target: &AnyObject) -> (Retained<NSMenu>, MenuBa
         None,
     );
     line(&app);
-    add(&app, "Quit Vacuum BG", Some(sel!(terminate:)), "q", None);
+    add(&app, "Quit Shushed", Some(sel!(terminate:)), "q", None);
     let play = place("Play");
     let (play, again_in_play) = (modes(&play), again(&play));
     let window = place("Window");
@@ -650,18 +650,18 @@ fn menus(mtm: MainThreadMarker, target: &AnyObject) -> (Retained<NSMenu>, MenuBa
     line(&bar);
     add(
         &bar,
-        "Open Vacuum BG",
+        "Open Shushed",
         Some(sel!(openWindow:)),
         "",
         Some(target),
     );
-    add(&bar, "Quit Vacuum BG", Some(sel!(terminate:)), "q", None);
+    add(&bar, "Quit Shushed", Some(sel!(terminate:)), "q", None);
 
     let item = NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength);
     item.setMenu(Some(&bar));
     if let Some(button) = item.button(mtm) {
         button.setImage(Some(&symbol()));
-        button.setToolTip(Some(ns_string!("Vacuum BG")));
+        button.setToolTip(Some(ns_string!("Shushed")));
     }
     let [a, b, c] = choices;
     let [d, e, f] = play;
@@ -708,7 +708,7 @@ fn symbol() -> Retained<NSImage> {
         NSImage::initWithData(NSImage::alloc(), &data).expect("the symbol is part of the app");
     image.setSize(NSSize::new(18.0, 18.0));
     image.setTemplate(true);
-    image.setAccessibilityDescription(Some(ns_string!("Vacuum BG")));
+    image.setAccessibilityDescription(Some(ns_string!("Shushed")));
     image
 }
 

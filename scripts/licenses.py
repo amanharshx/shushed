@@ -57,7 +57,7 @@ for name, owner in (
     texts.setdefault((ROOT / name).read_text(errors="replace").strip(), []).append(owner)
 
 line = "\n\n" + "=" * 100 + "\n"
-parts = ["Vacuum BG\n\n" + (ROOT / "LICENSE").read_text().strip() + "\n\n\nIt contains the work of others, under these licenses:"]
+parts = ["Shushed\n\n" + (ROOT / "LICENSE").read_text().strip() + "\n\n\nIt contains the work of others, under these licenses:"]
 parts += [", ".join(dict.fromkeys(owners)) + "\n\n" + text for text, owners in texts.items()]
 Path(sys.argv[1]).write_text(line.join(parts) + "\n")
 print(f"{len(texts)} licenses of {len({owner for owners in texts.values() for owner in owners})} works")

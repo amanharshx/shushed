@@ -5,7 +5,7 @@ much of the voice gets lost.
 It mixes 12 people reading aloud (LibriSpeech, CC BY 4.0) with five pieces of music (the examples of librosa), quieter
 than the voice, as loud, and louder. Then it filters every mix with the app's own code. Downloads stay in target/measure.
 
-Needs numpy, scipy, soundfile, and target/release/vacuum-bg.
+Needs numpy, scipy, soundfile, and target/release/shushed.
 """
 
 import json
@@ -97,7 +97,7 @@ def measure(voice, music, main_speaker):
     before, after = name.with_suffix(".in.wav"), name.with_suffix(".out.wav")
     soundfile.write(before, voice + music, RATE, subtype="FLOAT")
     mode = ["--main-speaker"] if main_speaker else []
-    subprocess.run([ROOT / "target/release/vacuum-bg", "clean", before, after, *mode], cwd=ROOT, check=True)
+    subprocess.run([ROOT / "target/release/shushed", "clean", before, after, *mode], cwd=ROOT, check=True)
     result = soundfile.read(after)[0]
     before.unlink(), after.unlink()
 

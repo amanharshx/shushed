@@ -2,12 +2,12 @@
 
 <img src="assets/readme/icon.png" width="112" alt="">
 
-# Vacuum BG
+# Shushed
 
 **Hear the voice, not the music. In any app on your Mac, live.**
 
-[![CI](https://github.com/amanharshx/vacuum-bg/actions/workflows/ci.yml/badge.svg)](https://github.com/amanharshx/vacuum-bg/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/amanharshx/vacuum-bg)](https://github.com/amanharshx/vacuum-bg/releases/latest)
+[![CI](https://github.com/amanharshx/shushed/actions/workflows/ci.yml/badge.svg)](https://github.com/amanharshx/shushed/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/amanharshx/shushed)](https://github.com/amanharshx/shushed/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-lightgrey.svg)](LICENSE)
 
 <picture>
@@ -19,7 +19,7 @@ Grey is what plays. Red is what you hear.
 
 </div>
 
-Vacuum BG takes the music and noise out of whatever your Mac is playing, before the sound reaches your ears. It works with every app and browser and runs 65 ms behind the video, or 112 ms if you want only the main speaker. Everything happens on your Mac: the sound is never saved, and nothing is sent anywhere.
+Shushed takes the music and noise out of whatever your Mac is playing, before the sound reaches your ears. It works with every app and browser and runs 65 ms behind the video, or 112 ms if you want only the main speaker. Everything happens on your Mac: the sound is never saved, and nothing is sent anywhere.
 
 [Get it](#get-it) · [Use it](#use-it) · [How well it works](#how-well-it-works) · [Questions](#questions) · [How it works](#how-it-works) · [Check it yourself](#check-it-yourself)
 
@@ -27,15 +27,15 @@ Vacuum BG takes the music and noise out of whatever your Mac is playing, before 
 
 You need a Mac with Apple silicon (M1 or later) and macOS 14.4 or later. It has been tried on macOS 15, 26 and 27.
 
-With [Homebrew](https://brew.sh), run this and then open **Vacuum BG** from Applications:
+With [Homebrew](https://brew.sh), run this and then open **Shushed** from Applications:
 
 ```bash
-brew install --cask amanharshx/tap/vacuum-bg
+brew install --cask amanharshx/tap/shushed
 ```
 
 Without Homebrew:
 
-1. Download `Vacuum-BG.zip` from the [latest release](https://github.com/amanharshx/vacuum-bg/releases/latest), open it, and drag **Vacuum BG** to Applications.
+1. Download `Shushed.zip` from the [latest release](https://github.com/amanharshx/shushed/releases/latest), open it, and drag **Shushed** to Applications.
 2. Open the app. Apple has not checked it, so macOS refuses the first time. Press **Done**.
 3. In System Settings, go to **Privacy & Security**, scroll down to **Security**, and press **Open Anyway**.
 
@@ -46,10 +46,10 @@ Then press **Continue** in the window. macOS asks whether the app may record sys
 You also need Xcode's command line tools (`xcode-select --install`) and [Rust](https://rustup.rs) 1.92 or later.
 
 ```bash
-git clone https://github.com/amanharshx/vacuum-bg.git
-cd vacuum-bg
+git clone https://github.com/amanharshx/shushed.git
+cd shushed
 ./scripts/bundle.sh
-open "target/Vacuum BG.app"
+open "target/Shushed.app"
 ```
 
 The first build also downloads the speaker model (32 MB). If your Mac has no signing certificate, macOS asks for the audio permission again after every build.
@@ -123,7 +123,7 @@ All of this was measured on an M4 MacBook Air with macOS 27. The app also passes
 
 ## How it works
 
-1. A Core Audio process tap copies what every other app plays and mutes the original. If Vacuum BG quits or crashes, macOS gives the other apps their own sound back.
+1. A Core Audio process tap copies what every other app plays and mutes the original. If Shushed quits or crashes, macOS gives the other apps their own sound back.
 2. Apple's voice isolation (`AUSoundIsolation`) removes everything that is not a voice. It gets one channel, because two would add 20 ms.
 3. In Main Speaker, [VoxLock Attunz](https://huggingface.co/KTrox/VoxLock-Attunz) follows each known voice by itself. So the app can tell at any time who is talking, and whether it is someone new. The model runs on its own thread. If it has no answer in time, every voice is played, so the sound never stops.
 4. The voice is played in the same audio callback that captured it.
@@ -143,13 +143,13 @@ cargo test --release
 python3 scripts/measure.py
 
 # Filter a file with the same code
-target/release/vacuum-bg clean in.wav out.wav --main-speaker
+target/release/shushed clean in.wav out.wav --main-speaker
 
 # Draw the window in every state
-target/release/vacuum-bg preview clip.wav folder
+target/release/shushed preview clip.wav folder
 
 # Measure the live path. Start the clip with a second of silence and you will hear nothing.
-open -n -W "target/Vacuum BG.app" --stdout log.txt --args selftest "$PWD/clip.wav" "$PWD" --main-speaker
+open -n -W "target/Shushed.app" --stdout log.txt --args selftest "$PWD/clip.wav" "$PWD" --main-speaker
 ```
 
 The self-test plays the clip, filters it live, and records both side by side as `original.wav` and `voice.wav`. It prints the shift between them, which is the delay.
@@ -158,11 +158,11 @@ Before a release, GitHub tries the finished app on fresh Macs with macOS 15 and 
 
 ## Take part
 
-Found a bug, or have an idea? [Open an issue](https://github.com/amanharshx/vacuum-bg/issues/new/choose). [CONTRIBUTING.md](CONTRIBUTING.md) explains how the code is organised, and [SECURITY.md](SECURITY.md) how to report a security problem in private.
+Found a bug, or have an idea? [Open an issue](https://github.com/amanharshx/shushed/issues/new/choose). [CONTRIBUTING.md](CONTRIBUTING.md) explains how the code is organised, and [SECURITY.md](SECURITY.md) how to report a security problem in private.
 
 ## License and credits
 
-Vacuum BG is free and open source under the [MIT license](LICENSE).
+Shushed is free and open source under the [MIT license](LICENSE).
 
 The speaker model is [VoxLock Attunz](https://huggingface.co/KTrox/VoxLock-Attunz) A50 by Attunz, based on [VoxLock](https://github.com/arbazsiddiqui/voxlock) by Arbaz Siddiqui. Both are Apache-2.0. Before you use the model in something you sell, read its [notice](https://huggingface.co/KTrox/VoxLock-Attunz/blob/main/NOTICE) about the recordings it was trained on. The licenses of everything inside the app are in its menu, under **Licenses**.
 

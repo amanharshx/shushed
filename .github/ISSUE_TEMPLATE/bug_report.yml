@@ -12,8 +12,8 @@ body:
   - type: input
     id: version
     attributes:
-      label: Version of Vacuum BG
-      description: In the menu, under About Vacuum BG
+      label: Version of Shushed
+      description: In the menu, under About Shushed
       placeholder: "0.3.0"
     validations:
       required: true

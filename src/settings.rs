@@ -94,7 +94,7 @@ mod tests {
     #[test]
     fn every_choice_survives_a_restart() {
         // Given a path, macOS keeps the settings there and not among the user's own.
-        let file = std::env::temp_dir().join(format!("vacuum-bg-test-{}", std::process::id()));
+        let file = std::env::temp_dir().join(format!("shushed-test-{}", std::process::id()));
         let name = NSString::from_str(file.to_str().unwrap());
         let store =
             NSUserDefaults::initWithSuiteName(NSUserDefaults::alloc(), Some(&name)).unwrap();

@@ -1,10 +1,10 @@
 //! Plays only the voice from whatever is playing on your Mac, live.
 //!
-//! vacuum-bg    the menu bar app
-//! vacuum-bg permission    end with 0 if macOS lets the app hear others. The app asks itself this way, see `permission.rs`
-//! vacuum-bg clean <in.wav> <out.wav> [--main-speaker]    filter a file with the same code
-//! vacuum-bg preview <clip.wav> <folder>    draw the window in every state to image files
-//! vacuum-bg selftest <clip.wav> <folder> [--main-speaker] [--block=512]
+//! shushed    the menu bar app
+//! shushed permission    end with 0 if macOS lets the app hear others. The app asks itself this way, see `permission.rs`
+//! shushed clean <in.wav> <out.wav> [--main-speaker]    filter a file with the same code
+//! shushed preview <clip.wav> <folder>    draw the window in every state to image files
+//! shushed selftest <clip.wav> <folder> [--main-speaker] [--block=512]
 //!               prove the live path and measure its delay. Silent if the clip starts with a second of silence.
 //!               `--block` is in samples at 48 kHz.
 
@@ -34,11 +34,11 @@ use std::sync::atomic::Ordering::Relaxed;
 use engine::{AnyError, Mode, Pipeline, Shared};
 use speaker::{Model, SpeakerLock};
 
-const USAGE: &str = "usage: vacuum-bg    open the app
-       vacuum-bg apps
-       vacuum-bg clean <in.wav> <out.wav> [--main-speaker]
-       vacuum-bg preview <clip.wav> <folder>
-       vacuum-bg selftest <clip.wav> <folder> [--main-speaker] [--block=512]";
+const USAGE: &str = "usage: shushed    open the app
+       shushed apps
+       shushed clean <in.wav> <out.wav> [--main-speaker]
+       shushed preview <clip.wav> <folder>
+       shushed selftest <clip.wav> <folder> [--main-speaker] [--block=512]";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();

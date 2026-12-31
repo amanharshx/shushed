@@ -61,21 +61,21 @@ jobs:
       - name: Let Apple check it
         if: env.SIGNED == 'true'
         run: |
-          ditto -c -k --keepParent "target/Vacuum BG.app" check.zip
+          ditto -c -k --keepParent "target/Shushed.app" check.zip
           printf '%s' "$KEY" > "$RUNNER_TEMP/key.p8"
           xcrun notarytool submit check.zip --wait --key "$RUNNER_TEMP/key.p8" --key-id "$KEY_ID" --issuer "$ISSUER"
-          xcrun stapler staple "target/Vacuum BG.app"
+          xcrun stapler staple "target/Shushed.app"
         env:
           KEY: ${{ secrets.APPLE_API_KEY }}
           KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
           ISSUER: ${{ secrets.APPLE_API_ISSUER }}
       - run: |
-          ditto -c -k --keepParent "target/Vacuum BG.app" Vacuum-BG.zip
-          shasum -a 256 Vacuum-BG.zip > Vacuum-BG.zip.sha256
+          ditto -c -k --keepParent "target/Shushed.app" Shushed.zip
+          shasum -a 256 Shushed.zip > Shushed.zip.sha256
       - uses: actions/upload-artifact@v7
         with:
           name: app
-          path: Vacuum-BG.zip*
+          path: Shushed.zip*
           retention-days: 3
 
   try:
@@ -91,8 +91,8 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: app
-      - run: shasum -a 256 -c Vacuum-BG.zip.sha256 && ditto -x -k Vacuum-BG.zip .
-      - run: python3 scripts/clean-mac.py "Vacuum BG.app"
+      - run: shasum -a 256 -c Shushed.zip.sha256 && ditto -x -k Shushed.zip .
+      - run: python3 scripts/clean-mac.py "Shushed.app"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -115,7 +115,7 @@ jobs:
           name: app
       - run: |
           gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes
-          gh release upload "$GITHUB_REF_NAME" --clobber Vacuum-BG.zip Vacuum-BG.zip.sha256
+          gh release upload "$GITHUB_REF_NAME" --clobber Shushed.zip Shushed.zip.sha256
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -135,7 +135,7 @@ jobs:
             echo "::error::The app is published, but Homebrew still has the old version: the secret TAP_GITHUB_TOKEN is missing."
             exit 1
           fi
-          gh workflow run update-tap.yml -f cask=vacuum-bg -f version="$GITHUB_REF_NAME" -f request_id="$REQUEST_ID"
+          gh workflow run update-tap.yml -f cask=shushed -f version="$GITHUB_REF_NAME" -f request_id="$REQUEST_ID"
           for _ in {1..24}; do
             sleep 5
             run="$(gh run list --workflow update-tap.yml --event workflow_dispatch --limit 20 --json databaseId,displayTitle \
@@ -147,4 +147,4 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.TAP_GITHUB_TOKEN }}
           GH_REPO: amanharshx/homebrew-tap
-          REQUEST_ID: vacuum-bg-${{ github.ref_name }}-${{ github.run_id }}-${{ github.run_attempt }}
+          REQUEST_ID: shushed-${{ github.ref_name }}-${{ github.run_id }}-${{ github.run_attempt }}

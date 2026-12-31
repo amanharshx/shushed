@@ -4,15 +4,15 @@ Bug reports, ideas and pull requests are welcome.
 
 ## Reporting a bug
 
-Use the [bug form](https://github.com/amanharshx/vacuum-bg/issues/new/choose). Sound is hard to describe, so a link to the video and the time in it helps most.
+Use the [bug form](https://github.com/amanharshx/shushed/issues/new/choose). Sound is hard to describe, so a link to the video and the time in it helps most.
 
 ## Building
 
 You need a Mac with Apple silicon, Xcode's command line tools (`xcode-select --install`) and [Rust](https://rustup.rs) 1.92 or later.
 
 ```bash
-./scripts/bundle.sh                 # builds "target/Vacuum BG.app"
-open "target/Vacuum BG.app"
+./scripts/bundle.sh                 # builds "target/Shushed.app"
+open "target/Shushed.app"
 ```
 
 The filter only gets the audio permission when it runs as an app, so `cargo run` is not enough.
@@ -34,7 +34,7 @@ These rules keep the app what it is:
 - **The audio callback never waits.** No memory allocation, no lock it could wait for, no file, no log.
 - **Nothing is saved and nothing is sent.** The app has no network code.
 - **No raw sound slips through** when the mode, the output or the filter changes.
-- If you change what is heard, say what you measured before and after. `vacuum-bg clean` filters a file with the same code.
+- If you change what is heard, say what you measured before and after. `shushed clean` filters a file with the same code.
 
 ## Where things are
 

@@ -8,7 +8,7 @@ Pictures and recordings go to clean-mac/.
 
 For GitHub's machines only, because it allows itself things that a person should decide.
 
-usage: clean-mac.py "path/to/Vacuum BG.app"
+usage: clean-mac.py "path/to/Shushed.app"
 """
 
 import array
@@ -45,7 +45,7 @@ def run(*command, seconds=30):
     return subprocess.run(command, capture_output=True, text=True, timeout=seconds).stdout.strip()
 
 
-def on_screen(action, process='(first process whose bundle identifier is "com.amanharshx.vacuumbg")'):
+def on_screen(action, process='(first process whose bundle identifier is "com.amanharshx.shushed")'):
     """Reads and clicks what is on the screen, by the names that VoiceOver uses. The app's own window by default."""
     return run("osascript", "-e", f'tell application "System Events" to tell {process} to {action}')
 
@@ -100,11 +100,11 @@ def open_copy(what, app, instead_of):
 def set_permission(allowed):
     """The switch in System Settings wants a password, so this goes into macOS's list, where the switch would put it."""
     run("sqlite3", Path.home() / "Library/Application Support/com.apple.TCC/TCC.db", f"update access set auth_value = "
-        f"{2 if allowed else 0} where service = 'kTCCServiceAudioCapture' and client = 'com.amanharshx.vacuumbg'")
+        f"{2 if allowed else 0} where service = 'kTCCServiceAudioCapture' and client = 'com.amanharshx.shushed'")
 
 
 def quit_app(what):
-    run("osascript", "-e", 'tell application id "com.amanharshx.vacuumbg" to quit')
+    run("osascript", "-e", 'tell application id "com.amanharshx.shushed" to quit')
     wait_for(what, lambda: not run("pgrep", "-f", APP / "Contents/MacOS"), seconds=5)
 
 
@@ -230,16 +230,16 @@ hidden = OUT / "AppTranslocation" / APP.name
 shutil.copytree(APP, hidden, symlinks=True)
 open_copy("a hidden copy takes over", hidden, instead_of=APP)
 on_screen('click checkbox "Open at login" of window 1')
-wait_for("it wants to be moved first", lambda: "Move Vacuum BG first" in on_screen("get value of every static text of sheet 1 of window 1"))
+wait_for("it wants to be moved first", lambda: "Move Shushed first" in on_screen("get value of every static text of sheet 1 of window 1"))
 open_copy("the first copy is back", APP, instead_of=hidden)
 
 on_screen('click checkbox "Open at login" of window 1')
 wait_for("open at login", lambda: any(
-    "com.amanharshx.vacuumbg" in item and "[enabled" in item for item in run("sudo", "sfltool", "dumpbtm").split("UUID:")))
+    "com.amanharshx.shushed" in item and "[enabled" in item for item in run("sudo", "sfltool", "dumpbtm").split("UUID:")))
 quit_app("quits")
 
 # Someone who refuses at first, allows it later, and changes their mind while the app runs.
-run("tccutil", "reset", "AudioCapture", "com.amanharshx.vacuumbg")
+run("tccutil", "reset", "AudioCapture", "com.amanharshx.shushed")
 run("open", APP)
 wait_for("first window again", lambda: "Continue" in on_screen("get name of every button of window 1"))
 on_screen('click button "Continue" of window 1')
