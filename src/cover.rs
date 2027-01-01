@@ -183,7 +183,7 @@ mod tests {
         // It mutes the first two seconds.
         let plays = listen(&reading("Daniel", 4, 0.05), |at| f32::from(at > 200));
         assert!(plays[100..200].iter().flatten().count() > 80);
-        assert!(plays[210..].iter().all(|share| share.is_none()));
+        assert!(plays[201..].iter().all(|share| share.is_none()));
     }
 
     #[test]

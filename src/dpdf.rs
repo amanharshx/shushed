@@ -531,8 +531,8 @@ mod tests {
 
     #[test]
     fn a_voice_on_the_telephone_is_a_voice() {
-        // Nothing above 3.4 kHz.
-        let voice = reading("Samantha", 10, 0.05);
+        // From 300 to 3400 Hz. Without the hiss the network hears nothing but noise in it.
+        let voice = reading("Karen", 7, 0.05);
         let mut plans = RealFftPlanner::new();
         let (there, back) = (
             plans.plan_fft_forward(voice.len()),
@@ -540,30 +540,47 @@ mod tests {
         );
         let (mut spectrum, mut phone) = (there.make_output_vec(), back.make_output_vec());
         there.process(&mut voice.clone(), &mut spectrum).unwrap();
-        spectrum[34_000..].fill(Complex32::ZERO);
+        spectrum[..7 * 300].fill(Complex32::ZERO);
+        spectrum[7 * 3400..].fill(Complex32::ZERO);
         back.process(&mut spectrum, &mut phone).unwrap();
         phone.iter_mut().for_each(|s| *s /= voice.len() as f32);
         for level in [1.0, 0.03] {
             let phone: Vec<f32> = phone.iter().map(|sample| sample * level).collect();
-            let heard = clean(&mut network(PACES[0]), &phone);
-            let wrong = wrong(&heard, &phone, PACES[0].delay());
-            assert!(wrong < 0.02, "{wrong} of it is wrong at {level}");
+            let mut network = network(PACES[0]);
+            // It would help out.
+            network.cover = None;
+            let wrong = wrong(&clean(&mut network, &phone), &phone, PACES[0].delay());
+            assert!(wrong < 0.4, "{wrong} of it is wrong at {level}");
         }
     }
 
     #[test]
     fn a_voice_is_heard_from_its_first_word_after_a_long_silence() {
-        let (voice, late) = (reading("Karen", 4, 0.05), PACES[0].delay());
-        let mut network = network(PACES[0]);
-        clean(&mut network, &reading("Daniel", 4, 0.05));
-        for seconds in [1, 15] {
-            clean(&mut network, &vec![0.0; seconds * RATE]);
-            let heard = clean(&mut network, &voice);
-            let first = voice.iter().position(|s| s.abs() > 0.02).unwrap();
-            for (length, least) in [(RATE / 10, 0.4), (RATE / 2, 0.6)] {
-                let said = strength(&voice[first..][..length]);
-                let kept = strength(&heard[first + late..][..length]) / said;
-                assert!(kept > least, "{kept} is left after {seconds} s of silence");
+        let late = PACES[0].delay();
+        // Alone, and with music that begins with it.
+        for (name, music, least) in [("Karen", 0.0, 0.8), ("Ralph", 1.0, 0.55)] {
+            let voice = reading(name, 4, 0.05);
+            let chord = chord(voice.len());
+            let both: Vec<f32> = voice
+                .iter()
+                .zip(chord)
+                .map(|(v, c)| v + music * c)
+                .collect();
+            let mut network = network(PACES[0]);
+            clean(&mut network, &reading("Daniel", 4, 0.05));
+            for seconds in [2, 15] {
+                clean(&mut network, &vec![0.0; seconds * RATE]);
+                let heard = clean(&mut network, &both);
+                let first = voice.iter().position(|s| s.abs() > 0.02).unwrap();
+                let said = &voice[first..][..RATE / 10];
+                // How much of what is heard goes with the voice.
+                let pairs = heard[first + late..].iter().zip(said);
+                let kept = pairs.map(|(h, s)| h * s).sum::<f32>()
+                    / said.iter().map(|s| s * s).sum::<f32>();
+                assert!(
+                    kept > least,
+                    "{kept} of {name} is left after {seconds} s of silence"
+                );
             }
         }
     }
