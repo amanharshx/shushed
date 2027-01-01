@@ -108,6 +108,7 @@ impl Controller {
         // How long an answer of the voice network may take. `None` once the longest was too short for this Mac.
         let mut times = network::TIMES.into_iter();
         let mut time = times.next();
+        let mut failed: Option<Instant> = None;
         // Watched for as long as the app runs, so that no change is missed while an engine starts or after one failed.
         let _default = Watch::default_output(self.sends(|| Command::OutputChanged));
         let _apps = Watch::processes(self.sends(|| Command::AppsChanged));
@@ -126,6 +127,12 @@ impl Controller {
                 Err(RecvTimeoutError::Disconnected) => return,
                 command => command.ok(),
             };
+            // When a start fails, the filter that played until then ends, and that is a change, too. It must not start the next
+            // try.
+            let just_failed = failed.is_some_and(|at| at.elapsed().as_secs() < 2);
+            if just_failed && matches!(command, Some(Command::AppsChanged)) {
+                continue;
+            }
             let nothing_new = command.is_none();
             if let Some(command) = command {
                 apply(command, &mut wanted);
@@ -226,6 +233,14 @@ impl Controller {
                     shared.set_background(self.background());
                 }
                 Err(error) => {
+                    let again = failed.is_none_or(|at| at.elapsed().as_secs() > 10);
+                    failed = Some(Instant::now());
+                    if again && takes_over(&running) {
+                        // macOS has refused a start once, for no reason we could find, and not the next time. What plays
+                        // goes on until then.
+                        let _ = self.commands.send(Command::OutputChanged);
+                        continue;
+                    }
                     if let Some(now) = running.take() {
                         now.engine.fade_out();
                     }

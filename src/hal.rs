@@ -6,6 +6,7 @@ use std::mem::{self, MaybeUninit};
 use std::ptr::{self, NonNull};
 use std::slice;
 use std::sync::{Mutex, PoisonError};
+use std::thread;
 
 use objc2::AnyThread;
 use objc2::rc::Retained;
@@ -539,7 +540,7 @@ struct Context {
     callback: Mutex<Option<Callback>>,
 }
 
-/// A running audio callback. Dropping it stops the callback, then frees it, then the device, then the taps.
+/// A running audio callback. Dropping it stops the callback, then frees the device, then the taps.
 pub struct Playback {
     id: AudioDeviceIOProcID,
     context: *mut Context,
@@ -645,12 +646,13 @@ impl Drop for Playback {
                 AudioDeviceStop(self.device.id, self.id);
             }
             let callback = &(*self.context).callback;
-            drop(
-                callback
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .take(),
-            );
+            let callback = callback
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+            // Ending a network can last a moment when the Mac is short of memory, and until the taps are gone the apps are
+            // silent.
+            let _ = thread::Builder::new().spawn(move || drop(callback));
             if self.id.is_none() || AudioDeviceDestroyIOProcID(self.device.id, self.id) == 0 {
                 drop(Box::from_raw(self.context));
             }
