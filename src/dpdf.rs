@@ -41,8 +41,9 @@ const HISS: f32 = 3.2e-5;
 /// So many silent frames later it rests until there is sound again. That is 10 s.
 const PATIENCE: usize = 1000;
 /// 10 kHz. A telephone and a poor recording have nothing above it. The network has never heard such voices, and takes them
-/// for noise. So it hears a hiss with them, 40 dB below the loudest sound. Nobody else hears it.
+/// for noise. So it hears a hiss with them, 35 dB below the loudest sound. Nobody else hears it.
 const HIGHS: usize = 200;
+const WITH_HISS: f32 = 3e-4;
 /// Nothing means 70 dB less than the whole sound, or only the rounding of 16-bit sound.
 const NOTHING: (f32, f32) = (1e-7, 2e-5);
 /// After so many quiet frames, which is a second, the network needs a moment to notice a voice. Quiet is below -60 dB.
@@ -137,10 +138,9 @@ impl Network {
         let silent = self.sound.iter().all(|sample| sample.abs() < SILENCE);
         self.silent = if silent { self.silent + 1 } else { 0 };
         let newest = &self.frames[NEWEST];
-        // Three seconds later a loud sound is forgotten.
-        let fades = 0.9967;
-        self.loudest = power(newest).max(self.loudest * fades);
-        self.highs = power(&newest[HIGHS..]).max(self.highs * fades);
+        // A loud sound is forgotten after three seconds, and highs after half a second: a poor recording has a few, too.
+        self.loudest = power(newest).max(self.loudest * 0.9967);
+        self.highs = power(&newest[HIGHS..]).max(self.highs * 0.98);
         // While the network rests, its last decision stays, and so does its memory.
         if self.silent <= PATIENCE {
             self.decide();
@@ -174,7 +174,7 @@ impl Network {
         let share = if self.silent > 0 {
             1.0
         } else if self.highs < nothing {
-            (1e-4 * self.loudest / FULL).sqrt() / HISS
+            (WITH_HISS * self.loudest / FULL).sqrt() / HISS
         } else {
             0.0
         };
