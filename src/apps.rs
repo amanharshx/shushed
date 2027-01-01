@@ -43,8 +43,9 @@ struct Process {
 }
 
 thread_local! {
-    /// What is behind each process id. It never changes, and asking macOS again every second would hold up the window.
-    static KNOWN: RefCell<HashMap<i32, Process>> = RefCell::default();
+    /// What is behind each process, by its id and its sound object. It never changes, and asking macOS again every second would
+    /// hold up the window. Either of the two can come back with something else behind it, but hardly both.
+    static KNOWN: RefCell<HashMap<(i32, AudioObject), Process>> = RefCell::default();
 }
 
 /// Apps that use sound, by name. This one is left out, and so are background parts of macOS.
@@ -128,17 +129,16 @@ fn keeps_its_sound(program: &str, bundle: &str, app_records: Option<bool>) -> bo
 
 /// Every process that uses sound.
 fn processes() -> hal::Result<Vec<(AudioObject, Process)>> {
-    // Not by the number of the sound object: after a restart of the audio service another app may have it.
     let ids: Vec<_> = hal::processes()?
         .into_iter()
         .filter_map(|object| Some((hal::process_id(object).ok()?, object)))
         .collect();
     KNOWN.with_borrow_mut(|known| {
-        known.retain(|id, _| ids.iter().any(|(there, _)| there == id));
+        known.retain(|one, _| ids.contains(one));
         // The controller asks once a second, and what macOS leaves behind each time would pile up on its thread.
         autoreleasepool(|_| {
             let all = ids.into_iter().map(|(id, object)| {
-                let process = known.entry(id).or_insert_with(|| Process {
+                let process = known.entry((id, object)).or_insert_with(|| Process {
                     program: program_of(id),
                     bundle: hal::bundle_id(object).unwrap_or_default(),
                     app: None,
