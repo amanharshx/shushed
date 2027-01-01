@@ -486,15 +486,16 @@ impl Decider {
         filter: &mut [Complex32],
     ) {
         assert!(heard.len() == BINS && gains.len() == BINS && filter.len() == TAPS * LOW);
+        let memory = memory.as_mut_ptr();
         // SAFETY: the sizes are right, `memory` comes from `Self::memory` and may be changed in place, and a complex number
         // is two floats. It only fails without a pointer.
         unsafe {
             dpdf_model_process(
                 self.model.as_ptr(),
                 heard.as_ptr().cast(),
-                memory.as_ptr(),
+                memory,
                 self.unused.as_mut_ptr().cast(),
-                memory.as_mut_ptr(),
+                memory,
                 gains.as_mut_ptr(),
                 filter.as_mut_ptr().cast(),
             );

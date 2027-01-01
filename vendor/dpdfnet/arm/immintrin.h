@@ -84,9 +84,9 @@ OP __m256d _mm256_sqrt_pd(__m256d a) { both x = {.d = a}; for (int h = 0; h < 2;
 #define _mm256_cvtps_pd(a) __builtin_convertvector(a, __m256d)
 #define _mm256_cvtpd_ps(a) __builtin_convertvector(a, __m128)
 
-// Whole numbers.
-OP __m256i _mm256_loadu_si256(const __m256i *p) { __m256i v; memcpy(&v, p, 32); return v; }
-OP void _mm256_storeu_si256(__m256i *p, __m256i v) { memcpy(p, &v, 32); }
+// Whole numbers. Ceva's code reads and writes them at any place, and a pointer to __m256i would promise a round one.
+OP __m256i _mm256_loadu_si256(const void *p) { __m256i v; memcpy(&v, p, 32); return v; }
+OP void _mm256_storeu_si256(void *p, __m256i v) { memcpy(p, &v, 32); }
 OP __m256i _mm256_set1_epi32(int32_t x) { return (__m256i){x, x, x, x, x, x, x, x}; }
 OP __m256i _mm256_set1_epi8(char x) { __m256i v; memset(&v, x, 32); return v; }
 #define _mm256_setr_epi32(a, b, c, d, e, f, g, h) ((__m256i){a, b, c, d, e, f, g, h})
@@ -135,9 +135,9 @@ OP __m128 _mm_setzero_ps(void) { return (__m128){0}; }
 OP __m128i _mm_set1_epi32(int32_t x) { return (__m128i){x, x, x, x}; }
 OP __m128i _mm_set1_epi8(char x) { __m128i v; memset(&v, x, 16); return v; }
 OP __m128i _mm_setzero_si128(void) { return (__m128i){0}; }
-OP __m128i _mm_loadu_si128(const __m128i *p) { __m128i v; memcpy(&v, p, 16); return v; }
-OP void _mm_storeu_si128(__m128i *p, __m128i v) { memcpy(p, &v, 16); }
-OP void _mm_storel_epi64(__m128i *p, __m128i v) { memcpy(p, &v, 8); }
+OP __m128i _mm_loadu_si128(const void *p) { __m128i v; memcpy(&v, p, 16); return v; }
+OP void _mm_storeu_si128(void *p, __m128i v) { memcpy(p, &v, 16); }
+OP void _mm_storel_epi64(void *p, __m128i v) { memcpy(p, &v, 8); }
 #define _mm_cvtps_epi32(a) ((__m128i)vcvtnq_s32_f32((float32x4_t)(a)))
 #define _mm_min_epi32(a, b) ((__m128i)vminq_s32((int32x4_t)(a), (int32x4_t)(b)))
 #define _mm_max_epi32(a, b) ((__m128i)vmaxq_s32((int32x4_t)(a), (int32x4_t)(b)))
