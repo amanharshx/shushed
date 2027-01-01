@@ -187,19 +187,27 @@ impl Network {
 
     /// Finishes the next frame.
     fn carry_out(&mut self, answer: &mut Answer) {
-        let Self { pace, back, .. } = self;
+        let Self {
+            pace, back, filter, ..
+        } = self;
         let guessed = MIDDLE - pace.later;
-        let frames = &self.frames[NEWEST + guessed + 1 - TAPS..];
+        let frames = &self.frames[NEWEST + guessed + 1 - TAPS..][..TAPS];
         let gains = &self.gains[guessed..];
-        for (bin, clean) in back.spectrum.iter_mut().enumerate() {
-            *clean = if bin < LOW {
-                // The gains for the later two are not decided yet, so they get the same.
-                let taps = self.filter[bin..].iter().step_by(LOW).enumerate();
-                taps.map(|(tap, turn)| frames[tap][bin] * gains[tap.min(MIDDLE)][bin] * turn)
+        // What the decision makes of one frequency in the finished frame, or in the one after it. The gains for later frames are
+        // not decided yet, so they get the same, and a frame that is not known yet adds nothing.
+        let decided = |bin: usize, after: usize| -> Complex32 {
+            let gain = |tap: usize| gains[(tap + after).min(MIDDLE)][bin];
+            if bin < LOW {
+                let taps = filter[bin..].iter().step_by(LOW).enumerate();
+                taps.zip(&frames[after..])
+                    .map(|((tap, turn), frame)| frame[bin] * gain(tap) * turn)
                     .sum()
             } else {
-                frames[MIDDLE][bin] * gains[MIDDLE][bin]
-            };
+                frames[MIDDLE + after][bin] * gain(MIDDLE)
+            }
+        };
+        for (bin, clean) in back.spectrum.iter_mut().enumerate() {
+            *clean = decided(bin, 0);
         }
         self.powers.rotate_left(1);
         self.powers[NEWEST - 1] = power(&back.spectrum);
@@ -233,12 +241,12 @@ impl Network {
             *sample = self.end[at] + now[at];
         }
         self.end.copy_from_slice(end);
-        // The frame after it, as if the gains stayed as they are.
-        let next = frames[MIDDLE + 1]
-            .iter()
-            .zip(covers.unwrap_or(&gains[MIDDLE]));
-        for (clean, (frame, gain)) in back.spectrum.iter_mut().zip(next) {
-            *clean = frame * gain;
+        // The frame after it, as if the decision stayed the same.
+        for (bin, clean) in back.spectrum.iter_mut().enumerate() {
+            *clean = match covers {
+                Some(gains) => frames[MIDDLE + 1][bin] * gains[bin],
+                None => decided(bin, 1),
+            };
         }
         answer[HOP..].copy_from_slice(back.turn());
         for (sample, end) in answer[HOP..].iter_mut().zip(&self.end) {
@@ -607,24 +615,29 @@ mod tests {
     }
 
     #[test]
-    fn an_answer_guesses_the_next_one() {
-        let voice = reading("Daniel", 4, 0.05);
-        let (mut network, mut answer) = (network(PACES[0]), [0.0; 3 * HOP]);
-        let (mut guess, mut apart, mut all) = ([0.0; HOP], 0.0, 0.0);
-        for block in voice.as_chunks().0 {
-            network.push(block, &mut answer);
-            apart += answer[..HOP]
+    fn an_answer_guesses_the_next_one_and_lets_no_music_through_either() {
+        let (voice, chord) = (reading("Daniel", 6, 0.05), chord(6 * RATE));
+        for (pace, music) in [(PACES[0], 0.0), (PACES[0], 1.0), (PACES[2], 1.0)] {
+            let (mut network, mut answer) = (network(pace), [0.0; 3 * HOP]);
+            let (mut guess, mut apart, mut all) = ([0.0; HOP], 0.0, 0.0);
+            let both: Vec<f32> = voice
                 .iter()
-                .zip(guess)
-                .map(|(answer, guess)| (answer - guess).powi(2))
-                .sum::<f32>();
-            all += answer[..HOP]
-                .iter()
-                .map(|sample| sample * sample)
-                .sum::<f32>();
-            guess.copy_from_slice(&answer[HOP..2 * HOP]);
+                .zip(&chord)
+                .map(|(v, c)| v + music * c)
+                .collect();
+            for block in both.as_chunks().0 {
+                network.push(block, &mut answer);
+                let pairs = answer[..HOP].iter().zip(guess);
+                apart += pairs.map(|(a, g)| (a - g).powi(2)).sum::<f32>();
+                all += answer[..HOP].iter().map(|a| a * a).sum::<f32>();
+                guess.copy_from_slice(&answer[HOP..2 * HOP]);
+            }
+            let wrong = apart / all;
+            assert!(
+                wrong < 0.03,
+                "{wrong} of it is wrong with {music} of the music"
+            );
         }
-        assert!(apart < 0.1 * all, "{} of it is wrong", apart / all);
     }
 
     #[test]

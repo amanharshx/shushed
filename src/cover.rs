@@ -5,6 +5,8 @@
 //! wait for that. But what Apple's filter has made of the sound shortly before shows how much of each band is voice. So the
 //! original plays, and every band of it is turned down as much as Apple's filter turned it down.
 
+use std::ops::RangeInclusive;
+
 use realfft::num_complex::Complex32;
 
 use crate::dpdf::{FRAME, FULL, Forwards, HOP, RATE, Spectrum, power};
@@ -13,8 +15,8 @@ use crate::isolate::Isolator;
 
 /// The voice that Apple's filter lets through comes one sample earlier than the filter says.
 const EARLY: usize = 1;
-/// The network can show what it made of this many frames before the newest.
-const MOST_BEHIND: usize = 6;
+/// The frame that is judged comes so many frames before the newest. The network has to have finished it, and still know it.
+const KNOWN: RangeInclusive<usize> = 2..=6;
 /// So many frames after the last reason for it the cover ends. That is 0.1 s.
 const STAYS: usize = 10;
 /// After so many blocks of silence Apple's filter rests. Everything in it has come out by then, and the more silence goes
@@ -43,9 +45,9 @@ impl Cover {
         let isolator = Isolator::new(RATE as f64)?;
         let late = isolator.delay - EARLY;
         let behind = late.div_ceil(HOP);
-        if behind > MOST_BEHIND {
+        if !KNOWN.contains(&behind) {
             return Err(Error {
-                call: "using voice isolation, which is too late",
+                call: "comparing with voice isolation, which is too early or too late",
                 status: 0,
             });
         }
