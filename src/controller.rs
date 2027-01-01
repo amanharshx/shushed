@@ -571,12 +571,17 @@ impl Running {
         if silent || shared.slowness() >= 1.0 {
             return Health::Slow { silent };
         }
+        let hears = || shared.loudness() > 0.0;
         let source = Source::EverythingExcept(&self.left_out.processes);
-        if self.doubt.is_due(shared.loudness() > 0.0, Instant::now())
+        if self.doubt.is_due(hears(), Instant::now())
             && something_plays(&self.left_out.processes)
             && hal::is_heard(source).unwrap_or(false)
         {
-            return Health::Deaf { proven: true };
+            // Or the sound has just come back, and this filter hears it, too.
+            thread::sleep(Duration::from_millis(200));
+            if !hears() {
+                return Health::Deaf { proven: true };
+            }
         }
         if self.checked.elapsed() < Duration::from_millis(1900) {
             return Health::Good;
