@@ -144,12 +144,15 @@ fn processes() -> hal::Result<Vec<(AudioObject, Process)>> {
             let all = ids.into_iter().map(|(id, object)| {
                 let process = known.entry((id, object)).or_insert_with(|| Process {
                     program: program_of(id),
-                    bundle: hal::bundle_id(object).unwrap_or_default(),
+                    bundle: String::new(),
                     app: None,
                 });
-                // An app that has just been opened may not be known as one yet.
+                // An app that has just been opened may not be known as one yet, and a new process may have no name yet.
                 if process.app.is_none() {
                     process.app = owner_of(id);
+                }
+                if process.bundle.is_empty() {
+                    process.bundle = hal::bundle_id(object).unwrap_or_default();
                 }
                 (object, process.clone())
             });
