@@ -517,6 +517,10 @@ enum Health {
 impl Running {
     /// Looks after the engine, every two seconds. In that time `bearable` answers of the voice network may be late.
     fn check_up(&mut self, bearable: u64) -> Health {
+        // A quarter of a second of silence. The voice network has stopped or is far too slow, and waiting will not change that.
+        if self.engine.shared.unanswered.load(Relaxed) > 25 {
+            return Health::Slow;
+        }
         if self.checked.elapsed() < Duration::from_millis(1900) {
             return Health::Good;
         }

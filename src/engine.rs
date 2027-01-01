@@ -137,7 +137,9 @@ pub struct Shared {
     pub longest_answer: AtomicU64,
     /// Those that were late. The one before covered for them with a guess.
     pub late_answers: AtomicU64,
-    /// Blocks in a row, up to now, that the voice filter had no answer for. They are silent.
+    /// Those in a row, up to now, that were so late that nothing was left to cover for them. They are silent.
+    pub unanswered: AtomicU64,
+    /// Blocks in a row, up to now, that Apple's filter refused. They are silent, too.
     pub failures: AtomicU64,
 }
 

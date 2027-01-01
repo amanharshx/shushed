@@ -152,12 +152,6 @@ impl NetworkThread {
             *sample = self.plays[HOP - self.left.min(HOP)];
             self.left -= 1;
         }
-        // With nothing left to play, this is a filter that does not work.
-        if self.missing < PARTS {
-            self.shared.failures.store(0, Relaxed);
-        } else {
-            self.shared.failures.fetch_add(1, Relaxed);
-        }
     }
 
     /// Decides what plays for the next 10 ms.
@@ -181,6 +175,8 @@ impl NetworkThread {
         if self.missing > 0 {
             self.shared.late_answers.fetch_add(1, Relaxed);
         }
+        let silent = (self.missing + 1).saturating_sub(PARTS);
+        self.shared.unanswered.store(silent as u64, Relaxed);
         let mut plays = [0.0; HOP];
         self.copy_part(&mut plays);
         if was_late && self.missing < before {
@@ -368,7 +364,7 @@ mod tests {
     }
 
     #[test]
-    fn a_network_that_says_nothing_any_more_counts_as_broken() {
+    fn a_network_that_falls_silent_is_noticed_and_can_be_ended_at_once() {
         let shared = Arc::new(Shared::default());
         let (mut works, mut answers) = (echo(), 0);
         let hangs = move |sound: &_, answer: &mut _| {
@@ -382,11 +378,11 @@ mod tests {
         thread.patient = true;
         let mut sound = chord(50 * HOP);
         sound.chunks_mut(BLOCK).for_each(|b| thread.process(b));
-        assert_eq!(shared.failures.load(Relaxed), 0);
+        assert_eq!(shared.unanswered.load(Relaxed), 0);
         thread.patient = false;
         let mut sound = chord(3 * RATE);
         sound.chunks_mut(BLOCK).for_each(|b| thread.process(b));
-        assert!(shared.failures.load(Relaxed) > 100);
+        assert!(shared.unanswered.load(Relaxed) > 100);
         // Three seconds of sound are waiting for it, and nobody else does.
         let started = Instant::now();
         drop(thread);
