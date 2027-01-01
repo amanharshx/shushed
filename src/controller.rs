@@ -10,9 +10,9 @@ use std::time::{Duration, Instant};
 
 use crate::engine::{self, AnyError, Engine, Mode, Networks, Shared};
 use crate::hal::{self, Source, Watch};
-use crate::network::{self, Pace};
 use crate::permission::{self, Permission};
-use crate::{apps, dpdf};
+use crate::recovery::Tries;
+use crate::{apps, dpdf, network};
 
 enum Command {
     /// The mode to run in, or `None` for off.
@@ -22,6 +22,8 @@ enum Command {
     /// A process started or stopped using sound.
     AppsChanged,
     OutputChanged,
+    /// A start has failed, and the next one may work. As after a change of the output, macOS gets a moment first.
+    TryAgain,
 }
 
 #[derive(Clone)]
@@ -109,17 +111,24 @@ impl Controller {
         // How much of the voice network this Mac can do. `None` once even the least was too much.
         let mut paces = network::PACES.into_iter();
         let mut pace = paces.next();
-        let mut failed: Option<Instant> = None;
+        let mut tries = Tries::default();
         // Watched for as long as the app runs, so that no change is missed while an engine starts or after one failed.
         let _default = Watch::default_output(self.sends(|| Command::OutputChanged));
         let _apps = Watch::processes(self.sends(|| Command::AppsChanged));
         loop {
             let mut new_output = false;
-            let mut apply = |command, wanted: &mut Option<Mode>| match command {
-                Command::Set(mode) => *wanted = mode,
+            let mut apply = |command, wanted: &mut Option<Mode>, tries: &mut Tries| match command {
+                Command::Set(mode) => {
+                    *wanted = mode;
+                    *tries = Tries::default();
+                }
                 Command::LeaveAlone(apps) => left_alone = apps,
                 Command::AppsChanged => {}
-                Command::OutputChanged => new_output = true,
+                Command::OutputChanged => {
+                    new_output = true;
+                    *tries = Tries::default();
+                }
+                Command::TryAgain => new_output = true,
             };
             // Without permission every look starts a process, so look less often.
             let waits = matches!(self.status(), Status::NotAllowed);
@@ -130,63 +139,60 @@ impl Controller {
             };
             // When a start fails, the filter that played until then ends, and that is a change, too. It must not start the next
             // try.
-            let just_failed = failed.is_some_and(|at| at.elapsed().as_secs() < 2);
+            let just_failed = tries.just_failed(Instant::now());
             if just_failed && matches!(command, Some(Command::AppsChanged)) {
                 continue;
             }
-            let nothing_new = command.is_none();
+            let mut nothing_new = command.is_none();
             if let Some(command) = command {
-                apply(command, &mut wanted);
+                apply(command, &mut wanted, &mut tries);
+            }
+            // The user may just have allowed it in System Settings.
+            if nothing_new && waits && permission::check() != Permission::Allowed {
+                continue;
             }
             // While there is less to ask for, every late answer counts. Before the network is given up, one in twenty has to
             // be late.
             let bearable = if paces.as_slice().is_empty() { 10 } else { 0 };
-            let look = |now: &mut Running| now.check_up(bearable);
-            match running.as_mut().map_or(Health::Good, look) {
-                Health::Good if nothing_new => {
-                    // The user may just have allowed it in System Settings.
-                    if !(waits && permission::check() == Permission::Allowed) {
-                        continue;
-                    }
-                }
-                Health::Good => {}
-                // A new one is started below, but not again and again: if it does not help, another one will not either.
-                Health::Stuck if rescued.is_none_or(|at| at.elapsed().as_secs() > 15) => {
-                    rescued = Some(Instant::now());
-                    running = None;
-                }
-                Health::Stuck if nothing_new => continue,
-                Health::Stuck => {}
-                Health::Slow => {
-                    pace = paces.next();
-                    if let Some(now) = &mut running {
+            if let Some(now) = &mut running {
+                match now.check_up(bearable) {
+                    Health::Good => {}
+                    Health::Slow => {
+                        pace = paces.next();
                         now.mode = None;
                     }
-                }
-                Health::Broken(problem) => {
-                    if let Some(now) = running.take() {
-                        now.engine.fade_out();
+                    // A new one is started below, but not again and again: if it does not help, another one will not either.
+                    Health::Stuck if rescued.is_none_or(|at| at.elapsed().as_secs() > 15) => {
+                        rescued = Some(Instant::now());
+                        running = None;
+                        nothing_new = false;
                     }
-                    self.report(Status::Failed(problem));
-                    if nothing_new {
-                        continue;
+                    Health::Stuck => {}
+                    Health::Broken(problem) => {
+                        tries.failed(Instant::now(), false);
+                        self.stop(&mut running, problem);
                     }
                 }
             }
-            if wanted.is_some() && permission::answer() == Permission::Unknown {
-                self.report(Status::Asking);
-                permission::request();
+            if !nothing_new {
+                let starts = wanted.is_some() && running.is_none();
+                if starts && permission::answer() == Permission::Unknown {
+                    self.report(Status::Asking);
+                    permission::request();
+                }
+                // Of several clicks, or clicks made while macOS was asking, only the last counts.
+                queue
+                    .try_iter()
+                    .for_each(|command| apply(command, &mut wanted, &mut tries));
             }
-            // Of several clicks, or clicks made while macOS was asking, only the last counts.
-            queue
-                .try_iter()
-                .for_each(|command| apply(command, &mut wanted));
             // After the queue: a start only gives way to a choice that is still in there.
             let choice = self.choices.load(Relaxed);
-            if new_output {
+            let current = running
+                .as_ref()
+                .is_none_or(|now| now.engine.is_on_current_output());
+            if new_output || !current {
                 // The old output must not go on playing. Its filter still holds the apps back until there is a new one.
                 if let Some(now) = &running {
-                    let current = now.engine.is_on_current_output();
                     now.engine.shared.audible.store(current, Relaxed);
                 }
                 // Plugging in headphones reports several changes in a row, and the new device needs a moment.
@@ -203,70 +209,80 @@ impl Controller {
                 continue;
             };
             if let Some(now) = &mut running
-                && now.mode == Some(mode)
                 && now.engine.is_on_current_output()
             {
                 now.engine.shared.audible.store(true, Relaxed);
-                match processes_of(&left_alone) {
-                    Ok(left_out) if left_out != now.left_out => {
-                        if now.engine.leave_out(&left_out).is_ok() {
-                            now.left_out = left_out;
-                            continue;
-                        }
-                        // Start a new filter with the right apps instead.
-                    }
-                    _ => continue,
+                if !nothing_new
+                    && let Ok(left_out) = processes_of(&left_alone)
+                    && !now.leave_out(left_out)
+                {
+                    // Start a new filter with the right apps instead.
+                    now.mode = None;
                 }
+                if now.mode == Some(mode) {
+                    continue;
+                }
+            }
+            // After a start that has failed, the next one waits for its time, unless there is something new.
+            if nothing_new && !tries.is_next_due(Instant::now()) {
+                continue;
             }
             if permission::check() == Permission::Denied {
                 running = None;
                 self.report(Status::NotAllowed);
                 continue;
             }
-            if running.is_none() {
+            // While it tries by itself, the window goes on saying what is wrong.
+            let quietly = nothing_new && matches!(self.status(), Status::Failed(_));
+            if running.is_none() && !quietly {
                 self.report(Status::Starting);
             }
             match self.start_engine(mode, pace, models, &left_alone, &mut running, choice) {
-                Ok(None) => {} // The next choice is waiting in the queue.
-                Ok(Some(shared)) => {
-                    self.report(Status::On(shared.clone()));
-                    // Last, because it may have been changed until now.
-                    shared.set_background(self.background());
+                Ok(false) => {} // The next choice is waiting in the queue.
+                Ok(true) => {
+                    if let Some(now) = &running {
+                        self.report(Status::On(now.engine.shared.clone()));
+                        // Last, because it may have been changed until now.
+                        now.engine.shared.set_background(self.background());
+                    }
                 }
                 Err(error) => {
-                    let again = failed.is_none_or(|at| at.elapsed().as_secs() > 10);
-                    failed = Some(Instant::now());
-                    if again && takes_over(&running) {
-                        // macOS has refused a start once, for no reason we could find, and not the next time. What plays
-                        // goes on until then.
-                        let _ = self.commands.send(Command::OutputChanged);
-                        continue;
+                    tries.failed(Instant::now(), takes_over(&running));
+                    if tries.is_next_due(Instant::now()) {
+                        // What plays goes on until then.
+                        let _ = self.commands.send(Command::TryAgain);
+                    } else {
+                        self.stop(&mut running, error.to_string());
                     }
-                    if let Some(now) = running.take() {
-                        now.engine.fade_out();
-                    }
-                    self.report(Status::Failed(error.to_string()));
                 }
             }
         }
     }
 
-    /// Starts the filter for `mode` in the place of the one in `running`, if any. Gives up, with `None`, when another mode is
+    /// Gives the apps their own sound back, and says why.
+    fn stop(&self, running: &mut Option<Running>, problem: String) {
+        if let Some(now) = running.take() {
+            now.engine.fade_out();
+        }
+        self.report(Status::Failed(problem));
+    }
+
+    /// Starts the filter for `mode` in the place of the one in `running`, if any. Gives up, with `false`, when another mode is
     /// chosen after `choice`.
     fn start_engine(
         &self,
         mode: Mode,
-        pace: Option<Pace>,
+        pace: Option<network::Pace>,
         models: &Path,
         left_alone: &[String],
         running: &mut Option<Running>,
         choice: usize,
-    ) -> Result<Option<Arc<Shared>>, AnyError> {
+    ) -> Result<bool, AnyError> {
         if !takes_over(running) {
             // Loading a network and warming up takes half a second. Until then Apple's filter plays every voice.
             match self.change_engine(Networks::default(), left_alone, running, choice)? {
                 Some(shared) => self.report(Status::On(shared)),
-                None => return Ok(None),
+                None => return Ok(false),
             }
         }
         let still_wanted = || self.choices.load(Relaxed) == choice;
@@ -276,7 +292,7 @@ impl Controller {
         let loading = thread::spawn(move || Networks::load(mode, voice, &models));
         wait(Duration::MAX, || still_wanted() && !loading.is_finished());
         if !still_wanted() {
-            return Ok(None);
+            return Ok(false);
         }
         let loaded = loading.join().map_err(|_| "loading the networks crashed")?;
         let mut networks = loaded?;
@@ -287,13 +303,13 @@ impl Controller {
         if !plays_already {
             let changed = self.change_engine(networks, left_alone, running, choice)?;
             if changed.is_none() {
-                return Ok(None);
+                return Ok(false);
             }
         }
-        Ok(running.as_mut().map(|now| {
+        if let Some(now) = running {
             now.mode = Some(mode);
-            now.engine.shared.clone()
-        }))
+        }
+        Ok(true)
     }
 
     /// Replaces the engine in `running`, if any, without letting raw sound through. Gives up, with `None`, when another
@@ -435,12 +451,22 @@ impl Running {
             0
         };
         if self.slow >= 5 {
+            self.slow = 0;
             return Health::Slow;
         }
         match self.engine.rest_after(10.0) {
             Ok(()) => Health::Good,
             Err(error) => Health::Broken(error.to_string()),
         }
+    }
+
+    /// Lets exactly these processes keep their own sound. `false` if macOS refuses.
+    fn leave_out(&mut self, left_out: Vec<hal::AudioObject>) -> bool {
+        let done = left_out == self.left_out || self.engine.leave_out(&left_out).is_ok();
+        if done {
+            self.left_out = left_out;
+        }
+        done
     }
 }
 

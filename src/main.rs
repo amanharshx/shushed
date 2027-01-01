@@ -23,6 +23,7 @@ mod onnx;
 mod permission;
 mod preview;
 mod realtime;
+mod recovery;
 mod resample;
 mod scope;
 mod selftest;
