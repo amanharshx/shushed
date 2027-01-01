@@ -20,7 +20,7 @@ use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 
-use crate::attunz::{Enroll, RATE, Result, SAMPLE, Step, Stream, WINDOW};
+use crate::attunz::{Enroll, RATE, Result, SAMPLE, SOONER, Step, Stream, WINDOW};
 use crate::resample::Resampler;
 
 /// Voices to know at the same time. Each keeps the model busy for about 2 ms in every 16.
@@ -64,7 +64,7 @@ const TURN: usize = 500;
 /// How far the voices trail the sound given to `SpeakerLock::push`, at most, in samples at `rate`.
 pub fn delay(rate: usize) -> usize {
     let filters = 2 * Resampler::ZEROS;
-    ((WINDOW + filters) * rate).div_ceil(RATE)
+    ((WINDOW - SOONER + filters) * rate).div_ceil(RATE)
 }
 
 pub struct Model {

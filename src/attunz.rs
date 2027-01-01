@@ -12,6 +12,9 @@ use crate::onnx;
 pub const RATE: usize = 16_000;
 pub const WINDOW: usize = 512;
 const HOP: usize = 256;
+/// The first 6 ms of every step come from the window before alone. The next one has hardly begun there: it changes the sound by
+/// less than a hundredth. So they need not wait for it.
+pub const SOONER: usize = RATE * 6 / 1000;
 /// The voice sample it is told to keep: exactly 3 s.
 pub const SAMPLE: usize = 3 * RATE;
 /// Its memory between windows: layers, frequency bands, features.
@@ -53,8 +56,9 @@ pub struct Stream {
     pending: Vec<f32>,
     /// The second half of the last window, waiting for the next one to overlap it.
     tail: [f32; HOP],
-    /// One over the summed squared window at each position of a hop.
+    /// One over the summed squared window at each position of a hop, and over that of the earlier window alone.
     level: [f32; HOP],
+    alone: [f32; SOONER],
     skip: usize,
 }
 
@@ -80,7 +84,8 @@ impl Stream {
             pending: vec![0.0; HOP],
             tail: [0.0; HOP],
             level: std::array::from_fn(|i| (1.0 / (window(i) + window(i + HOP))) as f32),
-            skip: HOP,
+            alone: std::array::from_fn(|i| (1.0 / window(i + HOP)) as f32),
+            skip: HOP - SOONER,
         })
     }
 
@@ -103,8 +108,10 @@ impl Stream {
             let (_, frames) = outputs["frames"].try_extract_tensor::<f32>()?;
             for frame in frames.as_chunks::<WINDOW>().0 {
                 let (now, next) = frame.split_at(HOP);
-                let skip = mem::take(&mut self.skip);
-                out.extend((skip..HOP).map(|i| (self.tail[i] + now[i]) * self.level[i] * GAIN));
+                let both = (SOONER..HOP).map(|i| (self.tail[i] + now[i]) * self.level[i]);
+                let alone = next.iter().zip(&self.alone).map(|(s, level)| s * level);
+                let ready = both.chain(alone).skip(mem::take(&mut self.skip));
+                out.extend(ready.map(|sample| sample * GAIN));
                 self.tail.copy_from_slice(next);
             }
             let (hidden, cell) = (
