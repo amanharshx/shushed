@@ -41,11 +41,14 @@ These rules keep the app what it is:
 | File | What it does |
 |---|---|
 | `src/hal.rs` | Core Audio: taps, the private device, the callback |
+| `src/apps.rs` | The apps that play sound, and which of them keep their own |
 | `src/engine.rs` | One running filter, from the tap to the speakers |
 | `src/isolate.rs` | Apple's voice isolation |
-| `src/dpdf.rs`, `src/network.rs` | DPDFNet, the network that takes music out, and when Apple's filter plays instead |
+| `src/dpdf.rs`, `src/network.rs` | DPDFNet8, the network that takes music out, and the thread that brings its answers in time |
+| `src/cover.rs` | Helps out where the network takes a voice for noise |
+| `vendor/dpdfnet`, `build.rs` | The engine that Ceva wrote for the network, and how it gets into the app |
 | `src/speaker.rs`, `src/attunz.rs` | Main Speaker: who is talking, and the model that follows them |
-| `src/controller.rs` | Starts, stops and replaces filters without a gap |
+| `src/controller.rs`, `src/recovery.rs` | Starts, stops and replaces filters without a gap, and when to try again after something went wrong |
 | `src/app.rs`, `src/window.rs`, `src/scope.rs` | The app, its window, and the moving picture |
 | `src/permission.rs` | Asks macOS whether the app may hear others |
 | `scripts/clean-mac.py` | Tries the finished app on a fresh Mac at GitHub before every release |

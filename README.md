@@ -61,7 +61,7 @@ cd shushed
 open "target/Shushed.app"
 ```
 
-The first build downloads 43 MB of neural networks. If your Mac has no signing certificate, macOS asks for the audio permission again after every build.
+The first build downloads 47 MB of neural networks. If your Mac has no signing certificate, macOS asks for the audio permission again after every build.
 
 </details>
 
@@ -74,14 +74,14 @@ The first build downloads 43 MB of neural networks. If your Mac has no signing c
 
 Play something in any app and pick a mode, or **Off**.
 
-- **Voices** removes music and noise. Singing stays, because it is a voice too.
+- **Voices** removes music and noise. Other people stay, and so does someone who sings without a band. In a song, the singer may be removed with the band.
 - **Main Speaker** keeps the main speaker and the person they talk with. It also removes other voices and turns singing down.
 
 The rest is optional.
 
 - **Hold to Hear the Original** plays the original for as long as you hold it.
 - **Background** mixes part of the original back in.
-- **Apps** lists the apps that have played sound. Turn one off to hear it unfiltered.
+- **Apps** lists the apps that have played sound. Turn one off to hear it unfiltered. Apps that are using your microphone are never filtered, and neither are macOS's own sounds, such as alerts.
 - <kbd>⌃</kbd> <kbd>⌘</kbd> <kbd>V</kbd> turns the filter on and off from any app.
 
 Shushed keeps running in the menu bar after you close the window. You can quit it there.
@@ -103,13 +103,13 @@ For the first 3 to 6 seconds of speech you hear everyone. After that you hear th
 
 <div align="center">
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/music-dark.svg"><img src="assets/readme/music-light.svg" width="236" alt="With music as loud as the voice, the music sounds about 6 times quieter while someone talks. When nobody talks it is 95 dB quieter, and nobody can hear that."></picture>
-<picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/delay-dark.svg"><img src="assets/readme/delay-light.svg" width="236" alt="Voices is 50 ms behind the video and Main Speaker 98 ms. Viewers notice late sound from about 125 ms."></picture>
-<picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/voice-dark.svg"><img src="assets/readme/voice-light.svg" width="236" alt="With music as loud as the voice, 98% of the voice is kept. With louder music it is 96%."></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/music-dark.svg"><img src="assets/readme/music-light.svg" width="236" alt="With music as loud as the voice, the music sounds about 6 times quieter while someone talks. When nobody talks it is 92 dB quieter, and nobody can hear that."></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/delay-dark.svg"><img src="assets/readme/delay-light.svg" width="236" alt="Voices is 38 ms behind the video and Main Speaker 78 ms. Viewers notice late sound from about 125 ms."></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="assets/readme/voice-dark.svg"><img src="assets/readme/voice-light.svg" width="236" alt="With music as loud as the voice, 97% of the voice is kept. With louder music it is 94%."></picture>
 
 </div>
 
-The music and voice numbers are medians of 12 clips in the Voices mode, with music as loud as the voice. Viewers notice late sound from about 125 ms. Voices needs 43 MB of memory and about 1 W of power. Main Speaker needs 163 MB and about 2 W.
+The music and voice numbers are medians of 12 clips in the Voices mode, with music as loud as the voice, compressed like a video on the web. Viewers notice late sound from about 125 ms. Voices needs 38 MB of memory and about 2 W of power. Main Speaker needs 153 MB and about 2.5 W.
 
 [The full measurements](docs/benchmarks.md) cover noise, conversations and singing, and show how to repeat them.
 
@@ -118,7 +118,7 @@ The music and voice numbers are medians of 12 clips in the Voices mode, with mus
 <p align="center">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/readme/route-dark.svg">
-  <img src="assets/readme/route-light.svg" width="720" alt="The sound of the other apps goes into Shushed. A Core Audio process tap captures it and mutes the original, two filters take out what is not a voice, and you hear the voices 50 or 98 ms later.">
+  <img src="assets/readme/route-light.svg" width="720" alt="The sound of the other apps goes into Shushed. A Core Audio process tap captures it and mutes the original, two filters take out what is not a voice, and you hear the voices 38 or 78 ms later.">
 </picture>
 </p>
 
@@ -128,8 +128,8 @@ In Main Speaker, another model learns the voices of the people talking and follo
 <summary>More detail</summary>
 
 1. A Core Audio process tap captures what every other app plays and mutes the original.
-2. [DPDFNet2](https://github.com/ceva-ip/DPDFNet), a neural network by Ceva, removes everything that is not a voice. It runs on its own thread and gets mono sound.
-3. Apple's voice isolation, `AUSoundIsolation`, filters the same sound next to it. DPDFNet2 removes far more of the music. But when nothing except voices plays, it sometimes takes laughter or a second person for noise, and then you hear the result of Apple's filter. You also hear Apple's filter while DPDFNet2 loads, in the first moment after a silence, and when an answer of DPDFNet2 is late. It works alone when the sound output does not run at 48 kHz, because DPDFNet2 was trained for that rate.
+2. [DPDFNet8](https://github.com/ceva-ip/DPDFNet), a neural network by Ceva, removes everything that is not a voice. It gets mono sound, and it runs on its own thread in an engine that Ceva wrote for it. To decide about a moment, it has to hear a little of what comes next. Shushed guesses a part of that, which saves 10 ms.
+3. Apple's voice isolation, `AUSoundIsolation`, filters the same sound next to it. DPDFNet8 removes far more of the music. But when nothing except voices plays, it sometimes takes laughter or a second person for noise. Apple's filter shows when that happens and how much of the sound is voice, and then Shushed plays that much of the original. Apple's filter works alone while DPDFNet8 loads, when a Mac is too slow or too busy for DPDFNet8, and when the sound output does not run at 48 kHz, because DPDFNet8 was trained for that rate.
 4. In Main Speaker, [VoxLock Attunz](https://huggingface.co/KTrox/VoxLock-Attunz) follows each known voice separately. That shows who is talking and whether it is someone new. The model runs on its own thread. If its answer is late, Shushed plays every voice, so the sound does not drop out.
 5. The audio callback that captured the sound also plays the result.
 
@@ -158,21 +158,30 @@ The window shows you where to change it in System Settings. Shushed starts by it
 <details>
 <summary>Does it remove singing?</summary>
 
-Main Speaker turns it down while the speaker talks. The singing comes back when the speaker is silent. The Voices mode does not remove singing or other people, because they are voices too.
+Main Speaker turns it down while the speaker talks. The singing comes back when the speaker is silent.
+
+The Voices mode keeps someone who sings without a band. In a song, it depends on the mix. In two of six test songs the singer was gone, and in the other four most of the singer stayed.
 
 </details>
 
 <details>
 <summary>Why is the sound a little late?</summary>
 
-The filters need 42 ms to separate a voice from music, because they have to hear a little of what comes next. Capturing and playing the sound takes about 8 ms more. Main Speaker runs another model, which adds 47 ms. In the tests behind [ITU-R BT.1359](https://www.itu.int/rec/R-REC-BT.1359/en), viewers noticed late sound from about 125 ms, so the voice still matches the lips in both modes.
+The filters need 33 ms to separate a voice from music, because they have to hear a little of what comes next. Capturing and playing the sound takes about 5 ms more. Main Speaker runs another model, which adds 40 ms. In the tests behind [ITU-R BT.1359](https://www.itu.int/rec/R-REC-BT.1359/en), viewers noticed late sound from about 125 ms, so the voice still matches the lips in both modes.
 
 </details>
 
 <details>
 <summary>Can I use it in calls?</summary>
 
-Calls have not been tested yet. Shushed filters what you hear and does not use your microphone. If the other people hear an echo of themselves, turn the call app off under **Apps**.
+Yes, but it has not been tested in a real call yet. An app that is using your microphone is not filtered, and neither is FaceTime. So you hear the other people as they are. If you call from a browser, all of its tabs play unfiltered until the call ends.
+
+</details>
+
+<details>
+<summary>What does “Simpler filter” mean?</summary>
+
+Apple's voice isolation works alone, and more of the music stays. This happens when your sound output does not run at 48 kHz, or when your Mac is too slow or too busy for the neural network. In the second case Shushed tries the network again after ten minutes, or when you turn Shushed off and on.
 
 </details>
 
@@ -201,7 +210,7 @@ Shushed is under the [MIT license](LICENSE).
 <details>
 <summary>Credits</summary>
 
-The voice filter is [DPDFNet2](https://github.com/ceva-ip/DPDFNet) by Ceva, in the 48 kHz version from [Hugging Face](https://huggingface.co/Ceva-IP/DPDFNet). It is Apache-2.0.
+The voice filter is [DPDFNet8](https://github.com/ceva-ip/DPDFNet) by Ceva, in the version for 48 kHz. Ceva also wrote the engine that runs it. Both are Apache-2.0. Ceva made the engine for Intel chips, and [vendor/dpdfnet](vendor/dpdfnet/README.md) explains how it runs on a Mac.
 
 The speaker model is [VoxLock Attunz](https://huggingface.co/KTrox/VoxLock-Attunz) A50 by Attunz. It is based on [VoxLock](https://github.com/arbazsiddiqui/voxlock) by Arbaz Siddiqui. Both are Apache-2.0. Before you use the model in something you sell, read its [notice](https://huggingface.co/KTrox/VoxLock-Attunz/blob/main/NOTICE) about the recordings it was trained on. The app's menu shows the licenses of everything inside it, under **Licenses**.
 

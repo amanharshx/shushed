@@ -41,7 +41,7 @@ pub fn run(clip: &Path, folder: &Path) -> Result<(), AnyError> {
     let voices = State {
         phase: Phase::Voices,
         mode: Some(Mode::EveryVoice),
-        delay: 50,
+        delay: 38,
         output: "MacBook Air Speakers".into(),
         simpler: false,
         background: 0.0,
@@ -54,7 +54,7 @@ pub fn run(clip: &Path, folder: &Path) -> Result<(), AnyError> {
     let speaker = |phase| State {
         phase,
         mode: Some(Mode::MainSpeaker),
-        delay: 98,
+        delay: 78,
         background: 0.25,
         ..voices.clone()
     };
@@ -69,7 +69,7 @@ pub fn run(clip: &Path, folder: &Path) -> Result<(), AnyError> {
     let mut in_a_call = voices.apps.clone();
     in_a_call[0].recording = true;
     let simpler = |state: State| State {
-        delay: state.delay - 6,
+        delay: state.delay + 7,
         simpler: true,
         apps: in_a_call.clone(),
         ..state
