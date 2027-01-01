@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Rebuilds the music table in docs/benchmarks.md: how much quieter music gets in the pauses and under the voice, and how
+"""Rebuilds the music tables in docs/benchmarks.md: how much quieter music gets in the pauses and under the voice, and how
 much of the voice gets lost.
 
 It mixes 12 people reading aloud (LibriSpeech, CC BY 4.0) with five pieces of music (the examples of librosa), quieter
-than the voice, as loud, and louder. Then it filters every mix with the app's own code. Downloads stay in target/measure.
+than the voice, as loud, and louder. Then it filters every mix with the app's own code, once as it is, and once after it
+was compressed like a video on the web. Downloads stay in target/measure.
 
 Needs numpy, scipy, soundfile, and target/release/shushed.
 """
@@ -90,12 +91,23 @@ def decibels(ratio):
     return 20 * np.log10(ratio)
 
 
-def measure(voice, music, main_speaker):
+def from_the_web(file):
+    """Compresses the sound in a file to AAC with 128 kbit/s and back, as videos on the web have it."""
+    small = file.with_suffix(".m4a")
+    for command in (["-f", "m4af", "-d", "aac", "-b", "128000", file, small],
+                    ["-f", "WAVE", "-d", f"LEF32@{RATE}", "-c", "1", small, file]):
+        subprocess.run(["afconvert", *command], check=True)
+    small.unlink()
+
+
+def measure(voice, music, main_speaker, web):
     """How much quieter the music is after the filter, in dB: in the pauses, and under the voice. And the share of the
     voice, in percent, that is more than 10 dB too quiet."""
-    name = HERE / f"{abs(hash((voice.tobytes(), music.tobytes(), main_speaker)))}"
+    name = HERE / f"{abs(hash((voice.tobytes(), music.tobytes(), main_speaker, web)))}"
     before, after = name.with_suffix(".in.wav"), name.with_suffix(".out.wav")
     soundfile.write(before, voice + music, RATE, subtype="FLOAT")
+    if web:
+        from_the_web(before)
     mode = ["--main-speaker"] if main_speaker else []
     subprocess.run([ROOT / "target/release/shushed", "clean", before, after, *mode], cwd=ROOT, check=True)
     result = soundfile.read(after)[0]
@@ -136,15 +148,16 @@ def main():
             room = min(1, 0.95 / np.abs(voice + music).max())
             clips[level].append((voice * room, music * room))
 
-    print(f"{'Music, ...':32}{'Voices: in the pauses, under the voice, voice lost':54}Main Speaker")
+    print(f"{'Music, ...':50}{'Voices: in the pauses, under the voice, voice lost':54}Main Speaker")
     with ThreadPoolExecutor(4) as pool:
-        for level, pairs in clips.items():
-            line = f"{level:32}"
-            for main_speaker in (False, True):
-                found = list(pool.map(lambda pair: measure(*pair, main_speaker), pairs))
-                middle = [statistics.median(values) for values in zip(*found)]
-                line += f"{middle[0]:.0f} dB, {middle[1]:.0f} dB, {middle[2]:.0f} %".ljust(54)
-            print(line, flush=True)
+        for web in (True, False):
+            for level, pairs in clips.items():
+                line = f"{level + (', from the web' if web else ', not compressed'):50}"
+                for main_speaker in (False, True):
+                    found = list(pool.map(lambda pair: measure(*pair, main_speaker, web), pairs))
+                    middle = [statistics.median(values) for values in zip(*found)]
+                    line += f"{middle[0]:.0f} dB, {middle[1]:.0f} dB, {middle[2]:.0f} %".ljust(54)
+                print(line, flush=True)
     print(f"The middle of {len(PEOPLE)} clips each.")
 
 
