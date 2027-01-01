@@ -74,6 +74,8 @@ pub struct State {
     /// How far the voice trails the video, in milliseconds.
     pub delay: u64,
     pub output: String,
+    /// Apple's filter plays alone.
+    pub simpler: bool,
     pub background: f32,
     pub apps: Vec<Row>,
     pub login: bool,
@@ -86,7 +88,14 @@ pub struct State {
 impl State {
     /// The words for the state: a headline and one line that explains it.
     pub fn words(&self) -> (String, String) {
-        let behind = || format!("{} ms behind the video  ·  {}", self.delay, self.output);
+        let behind = || {
+            let which = if self.simpler {
+                "Simpler filter"
+            } else {
+                &self.output
+            };
+            format!("{} ms behind the video  ·  {which}", self.delay)
+        };
         let (headline, detail) = match &self.phase {
             Phase::Welcome => (
                 "Hear the voice, not the music",
@@ -674,4 +683,34 @@ fn pin(inner: &NSView, outer: &NSView) {
         .bottomAnchor()
         .constraintEqualToAnchor(&outer.bottomAnchor())
         .setActive(true);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state(phase: Phase, simpler: bool) -> State {
+        State {
+            phase,
+            mode: Some(Mode::EveryVoice),
+            delay: 44,
+            output: "Speakers".into(),
+            simpler,
+            background: 0.0,
+            apps: Vec::new(),
+            login: false,
+            shortcut: false,
+            picture: true,
+            sound: None,
+        }
+    }
+
+    #[test]
+    fn the_window_says_so_when_only_the_simpler_filter_plays() {
+        for phase in [Phase::Voices, Phase::Following] {
+            let detail = |simpler| state(phase.clone(), simpler).words().1;
+            assert_eq!(detail(false), "44 ms behind the video  ·  Speakers");
+            assert_eq!(detail(true), "44 ms behind the video  ·  Simpler filter");
+        }
+    }
 }

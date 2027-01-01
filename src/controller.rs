@@ -40,6 +40,8 @@ pub enum Status {
 /// What the filter that plays has to do without. As long as it is still loading, nothing counts as missing.
 #[derive(Clone, Copy, Default)]
 pub struct Without {
+    /// Apple's simpler filter plays alone.
+    pub voice_network: bool,
     /// Every voice plays, although the user has chosen Main Speaker.
     pub speaker_model: bool,
 }
@@ -349,7 +351,7 @@ impl Controller {
         choice: usize,
     ) -> Result<Option<Arc<Shared>>, AnyError> {
         let still_wanted = || self.choices.load(Relaxed) == choice;
-        let plain = networks.are_none();
+        let (plain, simpler) = (networks.are_none(), networks.voice.is_none());
         let left_out = processes_of(left_alone)?;
         let engine = Engine::start(networks, Source::EverythingExcept(&left_out), None)?;
         engine.shared.set_background(self.background());
@@ -387,6 +389,7 @@ impl Controller {
             engine,
             role: Role::Meanwhile,
             plain,
+            simpler,
             left_out,
             _rate: rate,
             checked: Instant::now(),
@@ -460,6 +463,8 @@ struct Running {
     role: Role,
     /// It is Apple's filter alone.
     plain: bool,
+    /// It works without the voice network.
+    simpler: bool,
     left_out: Vec<hal::AudioObject>,
     _rate: Watch,
     /// When it was last looked after, how many callbacks there had been, and how often in a row none had come.
@@ -536,6 +541,7 @@ impl Running {
     /// What to tell somebody who has chosen `mode`.
     fn status(&self, mode: Mode) -> Status {
         let without = Without {
+            voice_network: self.simpler,
             speaker_model: mode == Mode::MainSpeaker && !self.role.follows(),
         };
         Status::On(self.engine.shared.clone(), without)

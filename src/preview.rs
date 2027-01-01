@@ -42,6 +42,7 @@ pub fn run(clip: &Path, folder: &Path) -> Result<(), AnyError> {
         mode: Some(Mode::EveryVoice),
         delay: 50,
         output: "MacBook Air Speakers".into(),
+        simpler: false,
         background: 0.0,
         apps,
         login: false,
@@ -62,6 +63,12 @@ pub fn run(clip: &Path, folder: &Path) -> Result<(), AnyError> {
         sound: None,
         apps: Vec::new(),
         ..voices.clone()
+    };
+    // The Mac is too slow for the voice network.
+    let simpler = |state: State| State {
+        delay: state.delay - 6,
+        simpler: true,
+        ..state
     };
     let states = [
         ("1-voices", voices.clone()),
@@ -88,6 +95,8 @@ pub fn run(clip: &Path, folder: &Path) -> Result<(), AnyError> {
                 Some(Mode::EveryVoice),
             ),
         ),
+        ("10-simpler-voices", simpler(voices.clone())),
+        ("11-simpler-following", simpler(speaker(Phase::Following))),
         ("12-without-speaker", speaker(Phase::WithoutSpeaker)),
     ];
     let nobody = NSObject::new();

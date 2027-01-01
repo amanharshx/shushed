@@ -429,7 +429,7 @@ impl App {
         let parts = self.ivars();
         let settings = parts.settings.borrow();
         let status = parts.controller.status();
-        let (mut delay, mut sound) = (0, None);
+        let (mut delay, mut sound, mut simpler) = (0, None, false);
         let phase = match &status {
             _ if parts.welcome.get() => Phase::Welcome,
             _ if settings.mode.is_none() => Phase::Off,
@@ -440,6 +440,7 @@ impl App {
             Status::On(shared, without) => {
                 delay = shared.delay.load(Relaxed).div_ceil(1000);
                 sound = Some(shared.clone());
+                simpler = without.voice_network;
                 match settings.mode {
                     _ if delay == 0 => Phase::Ready,
                     _ if parts.comparing.get() => Phase::Comparing,
@@ -458,6 +459,7 @@ impl App {
                 .then(|| hal::device_name(hal::default_output().ok()?).ok())
                 .flatten()
                 .unwrap_or_default(),
+            simpler,
             background: settings.background,
             apps: parts.apps.borrow().clone(),
             login: parts.login.load(Relaxed),
