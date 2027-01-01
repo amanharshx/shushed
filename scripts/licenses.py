@@ -49,7 +49,7 @@ for package in packages():
         texts.setdefault(file.read_text(errors="replace").strip(), []).append(f"{package['name']} {package['version']}")
 for name, owner in (
     ("assets/licenses/rust.txt", "the Rust standard library"),
-    ("models/dpdfnet-LICENSE", "the voice network, DPDFNet2 by Ceva"),
+    ("vendor/dpdfnet/LICENSE", "the voice network, DPDFNet8 by Ceva, and its engine"),
     ("models/LICENSE", "the speaker model, VoxLock Attunz"),
     ("models/NOTICE", "the speaker model, VoxLock Attunz"),
     ("models/onnxruntime-LICENSE", "ONNX Runtime"),

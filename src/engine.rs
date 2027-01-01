@@ -30,7 +30,7 @@ pub enum Mode {
 /// The networks a filter works with. Without any it plays what Apple's filter makes of the sound.
 #[derive(Default)]
 pub struct Networks {
-    /// Takes more music out than Apple's filter. It only works at `dpdf::RATE`.
+    /// Takes more music out than Apple's filter, and sooner. It only works at `dpdf::RATE`.
     pub voice: Option<Network>,
     /// Takes everybody out but the main speaker.
     pub speaker: Option<Model>,
@@ -135,17 +135,15 @@ pub struct Shared {
     pub answers: AtomicU64,
     pub answering: AtomicU64,
     pub longest_answer: AtomicU64,
-    /// Those that were late. Apple's filter covered for them.
+    /// Those that were late. The one before covered for them with a guess.
     pub late_answers: AtomicU64,
-    /// Blocks in a row, up to now, that the voice filter refused. They are silent.
+    /// Blocks in a row, up to now, that the voice filter had no answer for. They are silent.
     pub failures: AtomicU64,
 }
 
 /// Turns blocks of sound into the voice in them, `delay` samples late. Runs on the audio thread.
 pub struct Pipeline {
-    isolator: Isolator,
-    scratch: Vec<f32>,
-    network: Option<NetworkThread>,
+    voice: VoiceFilter,
     speaker: Option<SpeakerThread>,
     rate: usize,
     /// Samples of silence in a row after which the filters rest.
@@ -163,6 +161,12 @@ pub struct Pipeline {
     counted: usize,
     pub delay: usize,
     shared: Arc<Shared>,
+}
+
+/// What takes everything but the voices out.
+enum VoiceFilter {
+    Apple(Isolator, Vec<f32>),
+    Network(Box<NetworkThread>),
 }
 
 impl Shared {
@@ -184,32 +188,33 @@ impl Pipeline {
         networks: Networks,
         shared: Arc<Shared>,
     ) -> Result<Self, AnyError> {
-        let isolator = Isolator::new(rate)?;
+        let apple = Isolator::new(rate)?;
         let rate = rate as usize;
-        let network = networks
-            .voice
-            .filter(|_| rate == dpdf::RATE)
-            .map(|mut network| {
-                let time = network.time;
-                let answer = move |sound: &_, answer: &mut _| network.push(sound, answer).is_ok();
-                NetworkThread::start(answer, time, block, isolator.delay, shared.clone())
-            })
-            .transpose()?;
+        let voice = match networks.voice.filter(|_| rate == dpdf::RATE) {
+            Some(mut network) => {
+                let pace = network.pace;
+                let answer = move |sound: &_, answer: &mut _| network.push(sound, answer);
+                let thread = NetworkThread::start(answer, pace, block, shared.clone())?;
+                VoiceFilter::Network(Box::new(thread))
+            }
+            None => VoiceFilter::Apple(apple, vec![0.0; Isolator::MAX_FRAMES]),
+        };
+        // Everything still in the filters comes out within a second. The voice network has to go on listening for ten, or it
+        // takes the next voice for noise.
+        let (late, rest) = match &voice {
+            VoiceFilter::Apple(isolator, _) => (isolator.delay, rate),
+            VoiceFilter::Network(network) => (network.delay, 10 * rate),
+        };
         let speaker = networks
             .speaker
             .map(|model| {
                 SpeakerThread::start(SpeakerLock::new(model, rate), rate, block, shared.clone())
             })
             .transpose()?;
-        let delay = network.as_ref().map_or(isolator.delay, |n| n.delay)
-            + speaker.as_ref().map_or(0, |s| s.every.len());
+        let delay = late + speaker.as_ref().map_or(0, |s| s.every.len());
         Ok(Self {
-            isolator,
-            scratch: vec![0.0; Isolator::MAX_FRAMES],
-            // Everything still in the filters comes out within a second. The voice network has to go on listening for ten, or
-            // it takes the next voice for noise.
-            rest: if network.is_some() { 10 * rate } else { rate },
-            network,
+            voice,
+            rest,
             speaker,
             rate,
             power: 0.0,
@@ -229,7 +234,7 @@ impl Pipeline {
 
     /// For a file, which can wait for every answer of the voice network.
     pub fn patient(mut self) -> Self {
-        if let Some(network) = &mut self.network {
+        if let VoiceFilter::Network(network) = &mut self.voice {
             network.patient = true;
         }
         self
@@ -266,21 +271,20 @@ impl Pipeline {
                 .loudness
                 .store(self.power.max(fading).to_bits(), Relaxed);
             self.incoming[..block.len()].copy_from_slice(block);
-            let over = silent >= self.rate;
-            if over {
-                // Only silence can come out of Apple's filter now, and the more of it goes in, the later it notices a voice.
-            } else if self.isolator.process(block, &mut self.scratch).is_ok() {
-                self.shared.failures.store(0, Relaxed);
-            } else {
-                // It still holds the original sound, and nobody asked for that.
-                block.fill(0.0);
-                self.shared.failures.fetch_add(1, Relaxed);
-            }
-            if let Some(network) = &mut self.network {
-                network.process(&self.incoming[..block.len()], block);
+            match &mut self.voice {
+                VoiceFilter::Network(network) => network.process(block),
+                VoiceFilter::Apple(isolator, scratch) => {
+                    if isolator.process(block, scratch).is_ok() {
+                        self.shared.failures.store(0, Relaxed);
+                    } else {
+                        // It still holds the original sound, and nobody asked for that.
+                        block.fill(0.0);
+                        self.shared.failures.fetch_add(1, Relaxed);
+                    }
+                }
             }
             if let Some(speaker) = &mut self.speaker
-                && !over
+                && silent < self.rate
             {
                 speaker.process(block);
             }
@@ -579,10 +583,10 @@ mod tests {
             heard
                 .chunks_mut(120)
                 .for_each(|block| pipeline.process(block));
-            // 30 ms for the network, 7.5 until an answer is needed, and 5 for its thread.
-            assert_eq!(pipeline.delay, 2040);
+            // 20 ms for the network, 7.5 until an answer is needed, and 5 for its thread.
+            assert_eq!(pipeline.delay, 1560);
             let found = shift(&original, &heard, 48_000);
-            assert_eq!(found, Some(2040), "with {background} of the background");
+            assert_eq!(found, Some(1560), "with {background} of the background");
         }
     }
 
@@ -654,7 +658,10 @@ mod tests {
         let shared = Arc::new(Shared::default());
         let mut pipeline =
             Pipeline::new(48_000.0, 128, Networks::default(), shared.clone()).unwrap();
-        pipeline.isolator.stop_working();
+        let VoiceFilter::Apple(isolator, _) = &mut pipeline.voice else {
+            panic!("there is no voice network here");
+        };
+        isolator.stop_working();
         let mut sound = chord(12_800);
         for block in sound.chunks_mut(128) {
             pipeline.process(block);

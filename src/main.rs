@@ -13,6 +13,7 @@ mod app;
 mod apps;
 mod attunz;
 mod controller;
+mod cover;
 mod dpdf;
 mod engine;
 mod hal;

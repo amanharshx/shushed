@@ -10,8 +10,9 @@ use std::time::{Duration, Instant};
 
 use crate::engine::{self, AnyError, Engine, Mode, Networks, Shared};
 use crate::hal::{self, Source, Watch};
+use crate::network::{self, Pace};
 use crate::permission::{self, Permission};
-use crate::{apps, dpdf, network};
+use crate::{apps, dpdf};
 
 enum Command {
     /// The mode to run in, or `None` for off.
@@ -105,9 +106,9 @@ impl Controller {
         let mut left_alone = Vec::new();
         let mut running: Option<Running> = None;
         let mut rescued: Option<Instant> = None;
-        // How long an answer of the voice network may take. `None` once the longest was too short for this Mac.
-        let mut times = network::TIMES.into_iter();
-        let mut time = times.next();
+        // How much of the voice network this Mac can do. `None` once even the least was too much.
+        let mut paces = network::PACES.into_iter();
+        let mut pace = paces.next();
         let mut failed: Option<Instant> = None;
         // Watched for as long as the app runs, so that no change is missed while an engine starts or after one failed.
         let _default = Watch::default_output(self.sends(|| Command::OutputChanged));
@@ -137,9 +138,9 @@ impl Controller {
             if let Some(command) = command {
                 apply(command, &mut wanted);
             }
-            // While there is more time to give, every late answer counts. Before the network is given up, one in twenty has to
+            // While there is less to ask for, every late answer counts. Before the network is given up, one in twenty has to
             // be late.
-            let bearable = if times.as_slice().is_empty() { 10 } else { 0 };
+            let bearable = if paces.as_slice().is_empty() { 10 } else { 0 };
             let look = |now: &mut Running| now.check_up(bearable);
             match running.as_mut().map_or(Health::Good, look) {
                 Health::Good if nothing_new => {
@@ -157,7 +158,7 @@ impl Controller {
                 Health::Stuck if nothing_new => continue,
                 Health::Stuck => {}
                 Health::Slow => {
-                    time = times.next();
+                    pace = paces.next();
                     if let Some(now) = &mut running {
                         now.mode = None;
                     }
@@ -197,8 +198,8 @@ impl Controller {
                 }
                 self.report(Status::Off);
                 // Off and on again gives the network another chance.
-                times = network::TIMES.into_iter();
-                time = times.next();
+                paces = network::PACES.into_iter();
+                pace = paces.next();
                 continue;
             };
             if let Some(now) = &mut running
@@ -225,7 +226,7 @@ impl Controller {
             if running.is_none() {
                 self.report(Status::Starting);
             }
-            match self.start_engine(mode, time, models, &left_alone, &mut running, choice) {
+            match self.start_engine(mode, pace, models, &left_alone, &mut running, choice) {
                 Ok(None) => {} // The next choice is waiting in the queue.
                 Ok(Some(shared)) => {
                     self.report(Status::On(shared.clone()));
@@ -255,7 +256,7 @@ impl Controller {
     fn start_engine(
         &self,
         mode: Mode,
-        time: Option<usize>,
+        pace: Option<Pace>,
         models: &Path,
         left_alone: &[String],
         running: &mut Option<Running>,
@@ -270,7 +271,7 @@ impl Controller {
         }
         let still_wanted = || self.choices.load(Relaxed) == choice;
         let rate = hal::sample_rate(hal::default_output()?)?;
-        let voice = time.is_some() && rate == dpdf::RATE as f64;
+        let voice = pace.is_some() && rate == dpdf::RATE as f64;
         let models = models.to_owned();
         let loading = thread::spawn(move || Networks::load(mode, voice, &models));
         wait(Duration::MAX, || still_wanted() && !loading.is_finished());
@@ -279,8 +280,8 @@ impl Controller {
         }
         let loaded = loading.join().map_err(|_| "loading the networks crashed")?;
         let mut networks = loaded?;
-        if let (Some(voice), Some(time)) = (&mut networks.voice, time) {
-            voice.time = time;
+        if let (Some(voice), Some(pace)) = (&mut networks.voice, pace) {
+            voice.pace = pace;
         }
         let plays_already = networks.are_none() && running.as_ref().is_some_and(|now| now.plain);
         if !plays_already {

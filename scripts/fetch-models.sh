@@ -1,11 +1,11 @@
 #!/bin/bash
-# Downloads the voice network (DPDFNet2, Apache-2.0) and the speaker model (VoxLock Attunz A50, Apache-2.0) at pinned
-# revisions, and the license of ONNX Runtime, which runs them. Checks everything.
+# Downloads the voice network (DPDFNet8, Apache-2.0) and the speaker model (VoxLock Attunz A50, Apache-2.0) at pinned
+# revisions, and the license of ONNX Runtime, which runs the speaker model. Checks everything.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-dpdfnet="https://huggingface.co/Ceva-IP/DPDFNet/resolve/dd6818d00f50c836fed43a6243ebe49116de5964"
-dpdfnet_code="https://raw.githubusercontent.com/ceva-ip/DPDFNet/9bd9844a227bb6aa57e55588d8d0e961fcff1c46"
+# The engine in vendor/dpdfnet is from the same commit.
+dpdfnet="https://raw.githubusercontent.com/ceva-ip/DPDFNet/8f26a6edbd0199778c19af83ac91672b4ed48ed6"
 attunz="https://huggingface.co/KTrox/VoxLock-Attunz/resolve/5e1aa5ad870f069fd8b00dadbefd08451b7ccab2"
 onnxruntime="https://raw.githubusercontent.com/microsoft/onnxruntime/v1.31.0"
 new="$(mktemp -d)"
@@ -13,8 +13,7 @@ trap 'rm -rf "$new"' EXIT
 mkdir "$new/models"
 fetch() { curl -fL --retry 3 --retry-all-errors --connect-timeout 15 -o "$new/models/$2" "$1"; }
 
-fetch "$dpdfnet/onnx/dpdfnet2_48khz_hr.onnx" dpdfnet2_48khz_hr.onnx
-fetch "$dpdfnet_code/LICENSE" dpdfnet-LICENSE
+fetch "$dpdfnet/optimized_inference/models/dpdfnet8_48khz_hr/weights.f32" dpdfnet8_48khz_hr.f32
 for file in onnx/voxlock_attunz_a50/{enroll,chunk_int8}.onnx LICENSE NOTICE; do
   fetch "$attunz/$file" "${file##*/}"
 done
