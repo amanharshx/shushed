@@ -1,6 +1,6 @@
 //! Apple's voice isolation (AUSoundIsolation) on one channel of sound.
 //!
-//! One channel is deliberate. Fed two, the unit takes 76 ms instead of 56 and removes no more music.
+//! One channel is deliberate. Fed two, the unit takes 20 ms more and removes no more music.
 
 use std::ffi::c_void;
 use std::ptr::{self, NonNull};
@@ -9,6 +9,10 @@ use objc2_audio_toolbox::*;
 use objc2_core_audio_types::*;
 
 use crate::hal::{Error, Result, check};
+
+/// Not in Apple's headers. Left on, the unit holds the sound back for another 20 ms and does nothing with it in that time.
+/// Has to be set before the unit starts.
+const HOLDS_BACK: AudioUnitPropertyID = 70_000;
 
 pub struct Isolator {
     unit: AudioUnit,
@@ -102,6 +106,8 @@ impl Isolator {
                 kAudioUnitScope_Input,
                 &input,
             )?;
+            // Only asked for, because a macOS that does not know it says no. `delay` below is right either way.
+            let _ = this.set(HOLDS_BACK, kAudioUnitScope_Global, &0u32);
             check("starting voice isolation", AudioUnitInitialize(unit))?;
             // The "high quality" model adds 36 ms more delay and removed less music.
             for (parameter, value) in [
@@ -241,4 +247,28 @@ unsafe extern "C-unwind" fn supply(
         buffer.mDataByteSize = (frames * 4) as u32;
     }
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::selftest::shift;
+    use crate::testing::reading;
+
+    #[test]
+    fn the_voice_comes_out_as_late_as_the_unit_says() {
+        let voice = reading("Daniel", 6, 0.1);
+        for rate in [44_100, 48_000] {
+            let mut isolator = Isolator::new(rate as f64).unwrap();
+            let (mut heard, mut scratch) = (voice.clone(), vec![0.0; 128]);
+            for block in heard.chunks_mut(128) {
+                isolator.process(block, &mut scratch).unwrap();
+            }
+            let (found, said) = (shift(&voice, &heard, 48_000).unwrap(), isolator.delay);
+            assert!(
+                found.abs_diff(said) <= 1,
+                "{found}, not {said}, at {rate} Hz"
+            );
+        }
+    }
 }

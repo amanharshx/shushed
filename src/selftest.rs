@@ -146,7 +146,7 @@ pub fn run(
 }
 
 /// How many samples `voice` comes after `original`, up to 0.4 s: the shift at which four seconds of the two fit best.
-fn shift(original: &[f32], voice: &[f32], rate: usize) -> Option<usize> {
+pub fn shift(original: &[f32], voice: &[f32], rate: usize) -> Option<usize> {
     let (most, length) = (rate * 2 / 5, 4 * rate);
     let energy = |from: usize| {
         voice[from..from + length]
