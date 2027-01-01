@@ -64,7 +64,20 @@ pub struct Row {
     pub name: String,
     pub icon: Option<Retained<NSImage>>,
     pub playing: bool,
+    /// It uses a microphone, and so it is not filtered for now.
+    pub recording: bool,
+    /// What the user has chosen for it.
     pub filtered: bool,
+}
+
+impl Row {
+    fn doing(&self) -> &'static str {
+        match (self.recording, self.playing) {
+            (true, _) => "Microphone on",
+            (false, true) => "Playing",
+            (false, false) => "",
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -213,7 +226,7 @@ impl HoldButton {
 struct Line {
     id: String,
     view: Retained<NSStackView>,
-    playing: Retained<NSTextField>,
+    doing: Retained<NSTextField>,
     filter: Retained<NSSwitch>,
 }
 
@@ -531,7 +544,7 @@ impl Dashboard {
                 lines.insert(at, line);
             }
             let line = &lines[at];
-            set_text(&line.playing, if app.playing { "Playing" } else { "" });
+            set_text(&line.doing, app.doing());
             if line.filter.state() != checked(app.filtered) {
                 line.filter.setState(checked(app.filtered));
             }
@@ -545,7 +558,7 @@ impl Dashboard {
         icon.setAccessibilityElement(false);
         size(&icon, Some(22.0), Some(22.0));
         let name = label(self.mtm, &app.name, 13.0, Weight::Plain, &theme::ink());
-        let playing = label(self.mtm, "", 11.0, Weight::Plain, &theme::faded_ink());
+        let doing = label(self.mtm, "", 11.0, Weight::Plain, &theme::faded_ink());
         let filter = NSSwitch::new(self.mtm);
         filter.setControlSize(NSControlSize::Mini);
         filter.setState(checked(app.filtered));
@@ -558,13 +571,13 @@ impl Dashboard {
         }
         let view = row(
             self.mtm,
-            &[&icon, &name, &playing, &spacer(self.mtm), &filter],
+            &[&icon, &name, &doing, &spacer(self.mtm), &filter],
         );
         size(&view, Some(COLUMN), Some(ROW));
         Line {
             id: app.id.clone(),
             view,
-            playing,
+            doing,
             filter,
         }
     }
@@ -712,5 +725,25 @@ mod tests {
             assert_eq!(detail(false), "44 ms behind the video  ·  Speakers");
             assert_eq!(detail(true), "44 ms behind the video  ·  Simpler filter");
         }
+    }
+
+    #[test]
+    fn an_app_with_the_microphone_says_so_whether_it_plays_or_not() {
+        let doing = |recording, playing| {
+            let row = Row {
+                id: String::new(),
+                name: String::new(),
+                icon: None,
+                playing,
+                recording,
+                filtered: true,
+            };
+            row.doing()
+        };
+        assert_eq!([doing(false, false), doing(false, true)], ["", "Playing"]);
+        assert_eq!(
+            [doing(true, false), doing(true, true)],
+            ["Microphone on"; 2]
+        );
     }
 }

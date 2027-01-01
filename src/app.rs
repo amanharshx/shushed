@@ -414,6 +414,7 @@ impl App {
                 rows.push(Row {
                     icon: shown.map_or_else(|| app.running.icon(), |row| row.icon.clone()),
                     playing: app.playing,
+                    recording: app.recording,
                     filtered,
                     id: app.id,
                     name: app.name,

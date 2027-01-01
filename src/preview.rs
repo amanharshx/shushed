@@ -33,6 +33,7 @@ pub fn run(clip: &Path, folder: &Path) -> Result<(), AnyError> {
                 name: name.into(),
                 icon,
                 playing,
+                recording: false,
                 filtered,
             }
         })
@@ -64,10 +65,13 @@ pub fn run(clip: &Path, folder: &Path) -> Result<(), AnyError> {
         apps: Vec::new(),
         ..voices.clone()
     };
-    // The Mac is too slow for the voice network.
+    // A call in Safari, while the Mac is too slow for the voice network.
+    let mut in_a_call = voices.apps.clone();
+    in_a_call[0].recording = true;
     let simpler = |state: State| State {
         delay: state.delay - 6,
         simpler: true,
+        apps: in_a_call.clone(),
         ..state
     };
     let states = [

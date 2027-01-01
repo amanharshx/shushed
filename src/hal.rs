@@ -220,17 +220,41 @@ pub fn process_id(process: AudioObjectID) -> Result<i32> {
     }
 }
 
+/// The bundle identifier of a process, or nothing if it has none.
+pub fn bundle_id(process: AudioObjectID) -> Result<String> {
+    string(
+        "reading a bundle identifier",
+        process,
+        kAudioProcessPropertyBundleID,
+    )
+    .map(|id| id.to_string())
+}
+
+/// Whether a process plays or records at all. Each of these three questions takes macOS a quarter of a millisecond.
+pub fn is_running(process: AudioObjectID) -> bool {
+    holds(process, kAudioProcessPropertyIsRunning)
+}
+
 pub fn is_playing(process: AudioObjectID) -> bool {
-    // SAFETY: documented as a UInt32.
+    holds(process, kAudioProcessPropertyIsRunningOutput)
+}
+
+/// Whether a process uses a microphone. macOS sends no notice when that changes.
+pub fn is_recording(process: AudioObjectID) -> bool {
+    holds(process, kAudioProcessPropertyIsRunningInput)
+}
+
+fn holds(process: AudioObjectID, selector: u32) -> bool {
+    // SAFETY: only used for properties documented as a UInt32.
     unsafe {
         get::<u32>(
-            "reading whether a process plays",
+            "reading what a process does",
             process,
-            kAudioProcessPropertyIsRunningOutput,
+            selector,
             kAudioObjectPropertyScopeGlobal,
         )
     }
-    .is_ok_and(|playing| playing != 0)
+    .is_ok_and(|yes| yes != 0)
 }
 
 /// The Core Audio object for a running process.

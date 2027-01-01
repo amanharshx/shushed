@@ -8,11 +8,12 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::apps::{self, LeftOut};
 use crate::engine::{self, AnyError, Engine, Mode, Networks, Shared};
 use crate::hal::{self, Source, Watch};
 use crate::permission::{self, Permission};
 use crate::recovery::{Recovery, Rescue, Tries};
-use crate::{apps, dpdf, network};
+use crate::{dpdf, network};
 
 enum Command {
     /// The mode to run in, or `None` for off.
@@ -229,8 +230,10 @@ impl Controller {
                 && now.engine.is_on_current_output()
             {
                 now.engine.shared.audible.store(true, Relaxed);
-                if !nothing_new
-                    && let Ok(left_out) = processes_of(&left_alone)
+                let cycles = now.engine.shared.cycles.load(Relaxed);
+                let calm = nothing_new && !now.left_out.in_a_call;
+                if now.looks.is_due(cycles, calm)
+                    && let Ok(left_out) = apps::left_out(&left_alone)
                     && !now.leave_out(left_out)
                 {
                     // Start a new filter with the right apps instead.
@@ -352,8 +355,9 @@ impl Controller {
     ) -> Result<Option<Arc<Shared>>, AnyError> {
         let still_wanted = || self.choices.load(Relaxed) == choice;
         let (plain, simpler) = (networks.are_none(), networks.voice.is_none());
-        let left_out = processes_of(left_alone)?;
-        let engine = Engine::start(networks, Source::EverythingExcept(&left_out), None)?;
+        let left_out = apps::left_out(left_alone)?;
+        let source = Source::EverythingExcept(&left_out.processes);
+        let engine = Engine::start(networks, source, None)?;
         engine.shared.set_background(self.background());
         let rate = Watch::sample_rate(engine.output, self.sends(|| Command::OutputChanged));
         if !engine.is_on_current_output() {
@@ -391,6 +395,7 @@ impl Controller {
             plain,
             simpler,
             left_out,
+            looks: Looks::default(),
             _rate: rate,
             checked: Instant::now(),
             cycles: 0,
@@ -458,6 +463,27 @@ impl Role {
     }
 }
 
+/// Says every second whether to look which apps keep their own sound.
+///
+/// macOS gives no notice when an app takes the microphone or lets go of it. But a look keeps its audio service busy for 6 to
+/// 20 ms, so while nothing plays one in ten seconds is enough.
+#[derive(Default)]
+struct Looks {
+    /// How many callbacks there had been the last time.
+    cycles: u64,
+    /// Seconds in a row, up to now, in which nothing has happened.
+    quiet: u32,
+}
+
+impl Looks {
+    fn is_due(&mut self, cycles: u64, calm: bool) -> bool {
+        let plays = mem::replace(&mut self.cycles, cycles) != cycles;
+        self.quiet = if plays || !calm { 0 } else { self.quiet + 1 };
+        // Once more after the last change, because an app that has just been opened may not have been known as one.
+        self.quiet < 2 || self.quiet.is_multiple_of(10)
+    }
+}
+
 struct Running {
     engine: Engine,
     role: Role,
@@ -465,7 +491,8 @@ struct Running {
     plain: bool,
     /// It works without the voice network.
     simpler: bool,
-    left_out: Vec<hal::AudioObject>,
+    left_out: LeftOut,
+    looks: Looks,
     _rate: Watch,
     /// When it was last looked after, how many callbacks there had been, and how often in a row none had come.
     checked: Instant,
@@ -504,7 +531,7 @@ impl Running {
             return Health::NoSpeakerModel;
         }
         let before = mem::replace(&mut self.cycles, shared.cycles.load(Relaxed));
-        self.missing = if self.cycles == before && something_plays(&self.left_out) {
+        self.missing = if self.cycles == before && something_plays(&self.left_out.processes) {
             self.missing + 1
         } else {
             0
@@ -530,8 +557,9 @@ impl Running {
     }
 
     /// Lets exactly these processes keep their own sound. `false` if macOS refuses.
-    fn leave_out(&mut self, left_out: Vec<hal::AudioObject>) -> bool {
-        let done = left_out == self.left_out || self.engine.leave_out(&left_out).is_ok();
+    fn leave_out(&mut self, left_out: LeftOut) -> bool {
+        let same = left_out.processes == self.left_out.processes;
+        let done = same || self.engine.leave_out(&left_out.processes).is_ok();
         if done {
             self.left_out = left_out;
         }
@@ -553,19 +581,6 @@ fn something_plays(left_out: &[hal::AudioObject]) -> bool {
     let processes = hal::processes().unwrap_or_default();
     let others = processes.iter().filter(|one| !left_out.contains(one));
     others.into_iter().any(|one| hal::is_playing(*one))
-}
-
-/// The processes that keep their own sound: those of `apps`, and this one. Without it the filter would hear itself.
-fn processes_of(apps: &[String]) -> hal::Result<Vec<hal::AudioObject>> {
-    let mut processes = vec![hal::process(std::process::id() as i32)?];
-    if !apps.is_empty() {
-        let chosen = apps::list()?
-            .into_iter()
-            .filter(|app| apps.contains(&app.id));
-        processes.extend(chosen.flat_map(|app| app.processes));
-    }
-    processes.sort_unstable();
-    Ok(processes)
 }
 
 #[cfg(test)]
@@ -591,5 +606,18 @@ mod tests {
         ] {
             assert_eq!(role.will_do(wanted), goes_on, "{role:?} for {wanted:?}");
         }
+    }
+
+    #[test]
+    fn the_apps_are_looked_at_every_second_as_long_as_something_happens() {
+        let mut looks = Looks::default();
+        assert!((1..9).all(|cycles| looks.is_due(cycles, true)), "it plays");
+        let quiet = (1..=30).filter(|_| looks.is_due(8, true));
+        assert_eq!(quiet.collect::<Vec<_>>(), [1, 10, 20, 30]);
+        assert!(looks.is_due(8, false), "something is new");
+        assert!(looks.is_due(8, true), "the new app was not known as one");
+        assert!(!looks.is_due(8, true));
+        let call = (0..30).all(|_| looks.is_due(8, false));
+        assert!(call, "after the call the app would keep its sound");
     }
 }
