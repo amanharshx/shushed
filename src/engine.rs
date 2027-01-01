@@ -189,7 +189,7 @@ impl Holes {
                 self.zeros += 1;
                 continue;
             }
-            found += u64::from(self.zeros >= 8 && self.before > LOUD && sample > LOUD);
+            found += u64::from(self.zeros >= 4 && self.before > LOUD && sample > LOUD);
             (self.zeros, self.before) = (0, sample);
         }
         found
@@ -795,21 +795,25 @@ mod tests {
 
     #[test]
     fn holes_in_the_sound_are_counted_but_not_the_pauses_between_words() {
-        let mut talk = reading("Daniel", 6, 0.1);
+        let talk = reading("Daniel", 6, 0.1);
         // As in a film or a game: nothing at all between the words, and steps of 16 or 8 bits.
         for steps in [32_768.0, 128.0] {
             let talk: Vec<f32> = talk.iter().map(|s| (s * steps).round() / steps).collect();
             let found = Holes::default().count(&talk);
             assert!(found < 6, "{found} with {steps} steps");
         }
-        // What a tap gave on macOS 26: in every block of 240 samples, 34 are missing.
-        for block in talk.chunks_mut(240) {
-            let from = block.len().saturating_sub(34);
-            block[from..].fill(0.0);
+        // What a tap gave on macOS 26: in every block of 240 samples, 34 are missing. In smaller blocks it may be as large a part.
+        for (block, missing) in [(240, 34), (60, 8)] {
+            let mut talk = talk.clone();
+            for block in talk.chunks_mut(block) {
+                let from = block.len().saturating_sub(missing);
+                block[from..].fill(0.0);
+            }
+            let mut holes = Holes::default();
+            let found: u64 = talk.chunks(60).map(|block| holes.count(block)).sum();
+            let all = talk.len() / block;
+            assert!(found as usize > all / 4, "only {found} of {all}");
         }
-        let mut holes = Holes::default();
-        let found: u64 = talk.chunks(60).map(|block| holes.count(block)).sum();
-        assert!(found > 300, "only {found} of 1200");
     }
 
     #[test]
