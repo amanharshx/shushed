@@ -438,12 +438,12 @@ impl Drop for SpeakerThread {
     }
 }
 
-/// Length of one callback, in seconds. macOS adds about two of these to the delay. The voice filter needs 1.2 ms of it
-/// at worst.
+/// Length of one callback, in seconds. macOS adds about two of these to the delay. Apple's filter works in the callback and needs
+/// 1.2 ms of it at worst.
 const BLOCK: f64 = 128.0 / 48_000.0;
-/// The same with the voice network. Four callbacks make exactly one of its answers, so no sample waits for the next one. That
-/// saves 2.5 ms.
-const NETWORK_BLOCK: f64 = 120.0 / 48_000.0;
+/// The same with the voice network. It works on a thread of its own, so the callback only hands sound over. Eight callbacks make
+/// exactly one of its answers, so no sample waits for the next one.
+const NETWORK_BLOCK: f64 = 60.0 / 48_000.0;
 
 /// Time the speaker model gets for each answer, in seconds. With two people it usually needs 4 ms and now and then 7,
 /// because the processor does not run at full speed for so little work.
@@ -653,6 +653,62 @@ mod tests {
             });
             assert_eq!(calls, 0);
         }
+    }
+
+    /// Not a test but a measurement, without any sound device: the filter at live pace, with a thread like Core Audio's. Prints
+    /// how many answers were late.
+    ///
+    ///     SECONDS=60 BLOCK=120 PACE=0 cargo test --release live_pace -- --ignored --nocapture
+    #[test]
+    #[ignore = "takes as long as it says"]
+    fn live_pace() {
+        let number = |name: &str, usual: usize| {
+            let given = std::env::var(name).ok();
+            given.map_or(usual, |given| given.parse().unwrap())
+        };
+        let (seconds, block) = (number("SECONDS", 20), number("BLOCK", 120));
+        let pace = crate::network::PACES[number("PACE", 0)];
+        let mode = match number("SPEAKER", 0) {
+            0 => Mode::EveryVoice,
+            _ => Mode::MainSpeaker,
+        };
+        let mut networks = Networks::load(mode, true, Path::new("models")).unwrap();
+        networks.voice.as_mut().unwrap().pace = pace;
+        let shared = Arc::new(Shared::default());
+        let mut pipeline = Pipeline::new(48_000.0, block, networks, shared.clone()).unwrap();
+        let (voice, music) = (reading("Daniel", 20, 0.05), chord(20 * 48_000));
+        let sound: Vec<f32> = voice.iter().zip(&music).map(|(v, m)| v + m).collect();
+        let length = block as f64 / 48_000.0;
+        let mut longest = Duration::ZERO;
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                run_like_audio(length, length / 4.0, length);
+                let (started, mut heard) = (Instant::now(), vec![0.0; block]);
+                for (count, sound) in sound.chunks_exact(block).cycle().enumerate() {
+                    let due = Duration::from_secs_f64(count as f64 * length);
+                    if due.as_secs() as usize >= seconds {
+                        break;
+                    }
+                    thread::sleep(due.saturating_sub(started.elapsed()));
+                    heard.copy_from_slice(sound);
+                    let began = Instant::now();
+                    pipeline.process(&mut heard);
+                    longest = longest.max(began.elapsed());
+                }
+            });
+        });
+        let read = |number: &AtomicU64| number.load(Relaxed) as f64;
+        println!(
+            "{pace:?} in callbacks of {block}: {} answers, {} late, {:.2} ms each, longest {:.2} ms, {} samples of the speaker model late, \
+             longest callback {:.2} ms, {:.1} ms behind without capture and playback",
+            read(&shared.answers),
+            read(&shared.late_answers),
+            read(&shared.answering) / read(&shared.answers) / 1e3,
+            read(&shared.longest_answer) / 1e3,
+            read(&shared.late),
+            longest.as_secs_f64() * 1e3,
+            pipeline.delay as f64 / 48.0,
+        );
     }
 
     #[test]

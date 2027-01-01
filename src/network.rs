@@ -20,23 +20,21 @@ pub struct Pace {
     pub time: usize,
 }
 
-/// From the best to the one for a slow Mac. An M4 usually needs 2.2 ms for an answer of the first and 1.1 for the others.
-pub const PACES: [Pace; 3] = [
-    Pace {
-        later: 1,
-        time: RATE / 200,
-    },
-    Pace {
-        later: 2,
-        time: RATE / 200,
-    },
-    Pace {
-        later: 2,
-        time: 3 * RATE / 400,
-    },
+/// From the best to the one for a slow Mac. An M4 usually needs 1.9 ms for an answer of the first two, and half of that for the
+/// others.
+pub const PACES: [Pace; 4] = [
+    Pace::new(1, 3.75),
+    Pace::new(1, 5.0),
+    Pace::new(2, 5.0),
+    Pace::new(2, 7.5),
 ];
 
 impl Pace {
+    const fn new(later: usize, milliseconds: f64) -> Self {
+        let time = (milliseconds * RATE as f64 / 1000.0) as usize;
+        Self { later, time }
+    }
+
     /// How many samples the voice in an answer trails the sound that was given for it.
     pub fn delay(self) -> usize {
         (self.later + 1) * HOP
