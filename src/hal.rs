@@ -291,8 +291,6 @@ pub enum Source<'a> {
 }
 
 /// A copy of what apps are playing, mixed to one channel.
-///
-/// The apps are silent only while the tap is being read. If this process stops or dies, their own sound comes back.
 pub struct Tap {
     id: AudioObjectID,
     uid: Retained<NSString>,
@@ -311,7 +309,17 @@ fn numbers(ids: &[AudioObjectID]) -> Retained<NSArray<NSNumber>> {
 }
 
 impl Tap {
+    /// The apps are silent only while the tap is being read. If this process stops or dies, their own sound comes back.
     pub fn new(source: Source) -> Result<Self> {
+        Self::create(source, CATapMuteBehavior::MutedWhenTapped)
+    }
+
+    /// The apps go on playing as if nobody listened.
+    pub fn without_muting(source: Source) -> Result<Self> {
+        Self::create(source, CATapMuteBehavior::Unmuted)
+    }
+
+    fn create(source: Source, mutes: CATapMuteBehavior) -> Result<Self> {
         let mut id = 0;
         // SAFETY: plain Objective-C calls with the argument types the class declares.
         unsafe {
@@ -325,7 +333,7 @@ impl Tap {
                 }
             };
             description.setPrivate(true);
-            description.setMuteBehavior(CATapMuteBehavior::MutedWhenTapped);
+            description.setMuteBehavior(mutes);
             check(
                 "creating the tap",
                 AudioHardwareCreateProcessTap(Some(&description), &mut id),

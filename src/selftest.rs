@@ -1,7 +1,7 @@
 //! Proves the live path on this Mac, without a sound from the speakers.
 //!
 //! It plays a clip with `afplay`, and records two things side by side: what `afplay` played, and what a filter played instead.
-//! That is an engine that hears nothing but this clip, or the app that is open. Both are tapped, so both are muted. The shift
+//! The filter is an engine that hears nothing but this clip, and then both are muted, or it is the app that is open. The shift
 //! between the two recordings is the delay a listener would get.
 
 use std::fmt::Write;
@@ -54,17 +54,20 @@ pub fn run(clip: &Path, folder: &Path, filter: Filter) -> Result<(), AnyError> {
         }
     };
     let ourselves = hal::process(std::process::id() as i32)?;
-    let filters = match filter {
-        Filter::Own(..) => ourselves,
-        Filter::OpenApp => open_app(ourselves)?,
+    let taps = match filter {
+        Filter::Own(..) => vec![
+            Tap::new(Source::Only(&[playing]))?,
+            Tap::new(Source::Only(&[ourselves]))?,
+        ],
+        // That app mutes what it filters, and its user should hear the rest.
+        Filter::OpenApp => vec![
+            Tap::without_muting(Source::Only(&[playing]))?,
+            Tap::without_muting(Source::Only(&[open_app(ourselves)?]))?,
+        ],
     };
 
     let output = hal::default_output()?;
     let rate = hal::sample_rate(output)?;
-    let taps = vec![
-        Tap::new(Source::Only(&[playing]))?,
-        Tap::new(Source::Only(&[filters]))?,
-    ];
     let device = Aggregate::new(output, &taps.iter().collect::<Vec<_>>())?;
     let room = ((seconds + 5.0) * rate) as usize;
     let recorded = Arc::new(Mutex::new([
@@ -143,7 +146,9 @@ fn open_app(ourselves: AudioObject) -> Result<AudioObject, AnyError> {
         *one != ourselves && hal::bundle_id(*one).is_ok_and(|other| other == name)
     };
     let open = hal::processes()?.into_iter().find(is_open);
-    open.ok_or_else(|| "the app is not open".into())
+    let open = open.ok_or("the app is not open")?;
+    println!("listening to process {}", hal::process_id(open)?);
+    Ok(open)
 }
 
 /// Filters what `playing` plays until `end`, and says how that went.
