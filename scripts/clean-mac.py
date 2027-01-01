@@ -3,8 +3,8 @@
 
 It opens the app, answers macOS's permission prompt, plays a clip in Chrome, uses both modes, changes the sound output,
 restarts macOS's audio service, turns on "Open at login", refuses the permission and gives it later, and quits at many
-moments. Then the self-test records what the filter does to the clip. It stops at the first thing that goes wrong.
-Pictures and recordings go to clean-mac/.
+moments. Then the self-test measures what the app does to the clip. It stops at the first thing that goes wrong. Pictures and
+measurements go to clean-mac/.
 
 For GitHub's machines only, because it allows itself things that a person should decide.
 
@@ -16,9 +16,7 @@ import ctypes
 import math
 import os
 import random
-import re
 import shutil
-import struct
 import subprocess
 import sys
 import time
@@ -142,40 +140,30 @@ def make_clip():
     return voice
 
 
-def recording(file):
-    """The samples of a WAV file with floats in it, which Python's own reader does not know."""
-    data, at = file.read_bytes(), 12
-    while data[at : at + 4] != b"data":
-        at += 8 + struct.unpack("<I", data[at + 4 : at + 8])[0]
-    return array.array("f", data[at + 8 :])
-
-
-def self_test(mode, voice):
-    folder = OUT / mode
+def self_test(name, voice, *options):
+    """How much quieter the music gets in the pauses, and how much louder the voice, both in dB."""
+    folder = OUT / name
     folder.mkdir()
     run("open", "-n", "-W", APP, "--stdout", folder / "log.txt", "--stderr", folder / "errors.txt", "--args",
-        "selftest", OUT / "clip.wav", folder, *(["--main-speaker"] if mode == "main-speaker" else []), seconds=90)
+        "selftest", OUT / "clip.wav", folder, *options, seconds=90)
     print((folder / "log.txt").read_text() + (folder / "errors.txt").read_text())
-    before, after = recording(folder / "original.wav"), recording(folder / "voice.wav")
+    # Of every tenth of a second, before and after the filter.
+    levels = [[float(level) for level in line.split()] for line in (folder / "levels.txt").read_text().splitlines()]
     # The music begins one second into the clip.
-    start = next(i for i, x in enumerate(before) if abs(x) > 0.001) - RATE
+    start = next(i for i, (before, _) in enumerate(levels) if before > -60) - 10
     tenth = RATE // 10
-    silent = [loudness(voice[i : i + tenth]) < -70 for i in range(0, len(voice), tenth)]
-    # Where nobody has talked for half a second and nobody will for as long. The filter's delay fits in between.
-    pauses = [i * tenth for i in range(15, len(silent) - 15) if all(silent[i - 5 : i + 6])]
-    talking = [i * tenth for i in range(len(silent)) if not silent[i]]
+    said = [loudness(voice[i : i + tenth]) for i in range(0, len(voice), tenth)]
+    # Where nobody has talked for half a second and nobody will for as long.
+    pauses = [i for i in range(15, len(said) - 15) if max(said[i - 5 : i + 6]) < -70]
+    talking = [i for i in range(len(said)) if said[i] >= -70]
     if len(pauses) < 20 or len(talking) < 80:
         fail(f"the clip has {len(pauses)} tenths of a second of pauses and {len(talking)} of talking")
-    pick = lambda sound, places, shift: [x for i in places for x in sound[start + shift + i : start + shift + i + tenth]]
-    behind = re.search(r"measured: it is ([0-9.]+) ms behind", (folder / "log.txt").read_text())
-    if not behind:
-        fail("the self-test should measure the delay")
-    late = int(float(behind[1]) / 1000 * RATE)
-    gone = loudness(pick(before, pauses, 0)) - loudness(pick(after, pauses, late))
-    kept = loudness(pick(after, talking, late)) - loudness([x for i in talking for x in voice[i : i + tenth]])
-    print(f"{mode}: music {gone:.0f} dB quieter in the pauses, voice {kept:+.0f} dB")
-    if gone < 20 or kept < -10:
-        fail(f"{mode} should take at least 20 dB of the music and at most 10 dB of the voice")
+    together = lambda levels: 10 * math.log10(sum(10 ** (level / 10) for level in levels) / len(levels))
+    before, after = ([levels[start + i][which] for i in pauses] for which in (0, 1))
+    gone = together(before) - together(after)
+    kept = together([levels[start + i][1] for i in talking]) - together([said[i] for i in talking])
+    print(f"{name}: music {gone:.0f} dB quieter in the pauses, voice {kept:+.0f} dB", flush=True)
+    return gone, kept
 
 
 print(run("sw_vers"), run("sysctl", "-n", "machdep.cpu.brand_string"), sep="\n", flush=True)
@@ -273,9 +261,23 @@ for moment in (0.3, 0.6, 0.9, 1.2, 1.5):
     time.sleep(moment)
     quit_app(f"quits after {moment} s")
 
-for mode in ("voices", "main-speaker"):
-    self_test(mode, voice)
-if crashes := list((Path.home() / "Library/Logs/DiagnosticReports").glob("*acuum*")):
+# What a user hears from the app itself. First it gets some sound, to find out how much this Mac can do.
+run("open", APP)
+for mode, state in (("Voices", "Voices only"), ("Main Speaker", "Main speaker only")):
+    player = subprocess.Popen(["afplay", OUT / "long.wav"])
+    on_screen(f'click menu item "{mode}" of menu "Play" of menu bar item "Play" of menu bar 1')
+    wait_for(f"{mode} once more", lambda: state in texts())
+    time.sleep(5)
+    player.kill()
+    gone, kept = self_test(mode, voice, "--app")
+    print("the window says:", texts())
+    if gone < 20 or kept < -10:
+        fail(f"{mode} should take at least 20 dB of the music and at most 10 dB of the voice")
+quit_app("quits at the end")
+# How fast this Mac is, with the best setting and with the third. It may be too slow for the best one.
+for pace in (0, 2):
+    self_test(f"pace {pace}", voice, f"--pace={pace}")
+if crashes := list((Path.home() / "Library/Logs/DiagnosticReports").glob("*hushed*")):
     for file in crashes:
         shutil.copy(file, OUT)
     fail(f"it crashed: {[file.name for file in crashes]}")

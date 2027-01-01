@@ -1,9 +1,10 @@
 //! Proves the live path on this Mac, without a sound from the speakers.
 //!
-//! It plays a clip with `afplay`, runs the real engine on that one process, and records two things side by side: what
-//! `afplay` played and what this app played instead. Both are tapped, so both are muted. The shift between the two
-//! recordings is the delay a listener would get.
+//! It plays a clip with `afplay`, and records two things side by side: what `afplay` played, and what a filter played instead.
+//! That is an engine that hears nothing but this clip, or the app that is open. Both are tapped, so both are muted. The shift
+//! between the two recordings is the delay a listener would get.
 
+use std::fmt::Write;
 use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::Ordering::Relaxed;
@@ -12,7 +13,7 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use crate::engine::{AnyError, Engine, Networks};
-use crate::hal::{self, Aggregate, Playback, Source, Tap};
+use crate::hal::{self, Aggregate, AudioObject, Playback, Source, Tap};
 use crate::permission::{self, Permission};
 
 /// Stops `afplay` however the test ends.
@@ -25,12 +26,16 @@ impl Drop for Player {
     }
 }
 
-pub fn run(
-    clip: &Path,
-    folder: &Path,
-    networks: Networks,
-    block: Option<f64>,
-) -> Result<(), AnyError> {
+/// What filters the clip.
+pub enum Filter {
+    /// An engine for this test alone, with callbacks of so many seconds.
+    Own(Box<Networks>, Option<f64>),
+    /// The app that is open, as its user hears it. Every app's sound goes through it, and any program could start this test. So it
+    /// saves no recording, only how loud everything was.
+    OpenApp,
+}
+
+pub fn run(clip: &Path, folder: &Path, filter: Filter) -> Result<(), AnyError> {
     println!("permission: {:?}", permission::check());
     let permission = permission::request();
     println!("permission after asking: {permission:?}");
@@ -49,12 +54,16 @@ pub fn run(
         }
     };
     let ourselves = hal::process(std::process::id() as i32)?;
+    let filters = match filter {
+        Filter::Own(..) => ourselves,
+        Filter::OpenApp => open_app(ourselves)?,
+    };
 
     let output = hal::default_output()?;
     let rate = hal::sample_rate(output)?;
     let taps = vec![
         Tap::new(Source::Only(&[playing]))?,
-        Tap::new(Source::Only(&[ourselves]))?,
+        Tap::new(Source::Only(&[filters]))?,
     ];
     let device = Aggregate::new(output, &taps.iter().collect::<Vec<_>>())?;
     let room = ((seconds + 5.0) * rate) as usize;
@@ -82,8 +91,70 @@ pub fn run(
         }),
     )?;
 
-    // Never other apps: anyone could start this test and read the recording.
+    let end = started + Duration::from_secs_f64(seconds + 0.5);
+    let own = matches!(filter, Filter::Own(..));
+    match filter {
+        Filter::Own(networks, block) => run_engine(*networks, block, playing, end)?,
+        Filter::OpenApp => sleep(end - Instant::now()),
+    }
+    drop(recorder);
+
+    let tracks = recorded.lock().map_err(|_| "the recorder failed")?;
+    let [original, voice] = &*tracks;
+    let behind = shift(original, voice, rate as usize).unwrap_or_default();
+    println!(
+        "measured: it is {:.1} ms behind",
+        behind as f64 / rate * 1e3
+    );
+    // Ten times a second, with the delay taken out.
+    let tenths = |sound: &[f32]| -> Vec<f32> {
+        let tenths = sound.chunks((rate / 10.0) as usize);
+        tenths
+            .map(|tenth| tenth.iter().map(|s| s * s).sum::<f32>() / tenth.len() as f32)
+            .map(|power| 10.0 * (power + 1e-12).log10())
+            .collect()
+    };
+    let mut levels = String::new();
+    for (before, after) in tenths(original).iter().zip(tenths(&voice[behind..])) {
+        writeln!(levels, "{before:.1} {after:.1}")?;
+    }
+    std::fs::write(folder.join("levels.txt"), levels)?;
+    if !own {
+        return Ok(());
+    }
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: rate as u32,
+        bits_per_sample: 32,
+        sample_format: hound::SampleFormat::Float,
+    };
+    for (name, track) in [("original.wav", original), ("voice.wav", voice)] {
+        let mut wav = hound::WavWriter::create(folder.join(name), spec)?;
+        track.iter().try_for_each(|s| wav.write_sample(*s))?;
+        wav.finalize()?;
+    }
+    Ok(())
+}
+
+/// The other copy of this app, which has the window.
+fn open_app(ourselves: AudioObject) -> Result<AudioObject, AnyError> {
+    let name = hal::bundle_id(ourselves)?;
+    let is_open = |one: &AudioObject| {
+        *one != ourselves && hal::bundle_id(*one).is_ok_and(|other| other == name)
+    };
+    let open = hal::processes()?.into_iter().find(is_open);
+    open.ok_or_else(|| "the app is not open".into())
+}
+
+/// Filters what `playing` plays until `end`, and says how that went.
+fn run_engine(
+    networks: Networks,
+    block: Option<f64>,
+    playing: AudioObject,
+    end: Instant,
+) -> Result<(), AnyError> {
     let engine = Engine::start(networks, Source::Only(&[playing]), block)?;
+    let rate = engine.rate;
     println!(
         "rate {rate}, callback of {} samples ({:.1} ms)",
         engine.block,
@@ -91,8 +162,8 @@ pub fn run(
     );
     let shared = engine.shared.clone();
     shared.audible.store(true, Relaxed);
-    let mut late = 0;
-    while started.elapsed().as_secs_f64() < seconds + 0.5 {
+    let (started, mut late) = (Instant::now(), 0);
+    while Instant::now() < end {
         sleep(Duration::from_millis(100));
         let now = shared.late.load(Relaxed);
         if now > late {
@@ -107,7 +178,6 @@ pub fn run(
     }
     let locked = shared.locked.load(Relaxed);
     drop(engine);
-    drop(recorder);
     println!(
         "the app says it is {:.1} ms behind",
         shared.delay.load(Relaxed) as f64 / 1e3
@@ -126,24 +196,6 @@ pub fn run(
             shared.answering.load(Relaxed) as f64 / answers as f64 / 1e3,
             shared.longest_answer.load(Relaxed) as f64 / 1e3,
         );
-    }
-    let tracks = recorded.lock().map_err(|_| "the recorder failed")?;
-    if let Some(samples) = shift(&tracks[0], &tracks[1], rate as usize) {
-        println!(
-            "measured: it is {:.1} ms behind",
-            samples as f64 / rate * 1e3
-        );
-    }
-    let spec = hound::WavSpec {
-        channels: 1,
-        sample_rate: rate as u32,
-        bits_per_sample: 32,
-        sample_format: hound::SampleFormat::Float,
-    };
-    for (name, track) in ["original.wav", "voice.wav"].iter().zip(tracks.iter()) {
-        let mut wav = hound::WavWriter::create(folder.join(name), spec)?;
-        track.iter().try_for_each(|s| wav.write_sample(*s))?;
-        wav.finalize()?;
     }
     Ok(())
 }

@@ -7,7 +7,8 @@
 //! shushed selftest <clip.wav> <folder> [--main-speaker] [--apple] [--block=512]
 //!               prove the live path and measure its delay. Silent if the clip starts with a second of silence.
 //!               `--block` is in samples at 48 kHz.
-//! `--apple` leaves out DPDFNet, as the app does where the output does not run at 48 kHz.
+//! shushed selftest <clip.wav> <folder> --app    the same for the app that is open. Saves only how loud everything was
+//! `--apple` leaves out DPDFNet, as the app does where the output does not run at 48 kHz. `--pace=2` runs it as on a slow Mac.
 
 mod app;
 mod apps;
@@ -41,13 +42,16 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 
 use engine::{AnyError, Mode, Networks, Pipeline, Shared};
+use network::PACES;
+use selftest::Filter;
 use speaker::SpeakerLock;
 
 const USAGE: &str = "usage: shushed    open the app
        shushed apps
        shushed clean <in.wav> <out.wav> [--main-speaker] [--apple]
        shushed preview <clip.wav> <folder>
-       shushed selftest <clip.wav> <folder> [--main-speaker] [--apple] [--block=512]";
+       shushed selftest <clip.wav> <folder> [--main-speaker] [--apple] [--block=512]
+       shushed selftest <clip.wav> <folder> --app";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -67,20 +71,26 @@ fn main() {
             networks(options).and_then(|nets| clean(Path::new(input), Path::new(output), nets))
         }
         ["preview", clip, folder] => preview::run(Path::new(clip), Path::new(folder)),
-        ["selftest", clip, folder, options @ ..] => {
-            let block = options
-                .iter()
-                .find_map(|o| o.strip_prefix("--block=")?.parse::<f64>().ok())
-                .map(|frames| frames / 48_000.0);
-            networks(options)
-                .and_then(|nets| selftest::run(Path::new(clip), Path::new(folder), nets, block))
+        ["selftest", clip, folder, "--app"] => {
+            selftest::run(Path::new(clip), Path::new(folder), Filter::OpenApp)
         }
+        ["selftest", clip, folder, options @ ..] => networks(options).and_then(|nets| {
+            let block = number(options, "--block=").map(|frames| frames as f64 / 48_000.0);
+            let filter = Filter::Own(Box::new(nets), block);
+            selftest::run(Path::new(clip), Path::new(folder), filter)
+        }),
         _ => Err(USAGE.into()),
     };
     if let Err(error) = &result {
         eprintln!("{error}");
     }
     leave(i32::from(result.is_err()))
+}
+
+/// The number that comes after `name` in one of the options.
+fn number(options: &[&str], name: &str) -> Option<usize> {
+    let mut given = options.iter().filter_map(|o| o.strip_prefix(name));
+    given.find_map(|number| number.parse().ok())
 }
 
 /// The networks that the command line asks for.
@@ -92,9 +102,13 @@ fn networks(options: &[&str]) -> Result<Networks, AnyError> {
     } else {
         Mode::EveryVoice
     };
-    let networks = Networks::load(mode, voice, &models())?;
+    let mut networks = Networks::load(mode, voice, &models())?;
     if voice && networks.voice.is_none() {
         return Err("the voice network is missing, scripts/fetch-models.sh downloads it".into());
+    }
+    let pace = number(options, "--pace=").and_then(|step| PACES.get(step));
+    if let (Some(voice), Some(pace)) = (&mut networks.voice, pace) {
+        voice.pace = *pace;
     }
     Ok(networks)
 }
