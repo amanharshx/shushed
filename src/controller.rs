@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use crate::engine::{self, AnyError, Engine, Mode, Networks, Shared};
 use crate::hal::{self, Source, Watch};
 use crate::permission::{self, Permission};
-use crate::recovery::Tries;
+use crate::recovery::{Recovery, Tries};
 use crate::{apps, dpdf, network};
 
 enum Command {
@@ -108,28 +108,27 @@ impl Controller {
         let mut left_alone = Vec::new();
         let mut running: Option<Running> = None;
         let mut rescued: Option<Instant> = None;
-        // How much of the voice network this Mac can do. `None` once even the least was too much.
-        let mut paces = network::PACES.into_iter();
-        let mut pace = paces.next();
-        let mut tries = Tries::default();
+        let mut recovery = Recovery::default();
         // Watched for as long as the app runs, so that no change is missed while an engine starts or after one failed.
         let _default = Watch::default_output(self.sends(|| Command::OutputChanged));
         let _apps = Watch::processes(self.sends(|| Command::AppsChanged));
         loop {
             let mut new_output = false;
-            let mut apply = |command, wanted: &mut Option<Mode>, tries: &mut Tries| match command {
-                Command::Set(mode) => {
-                    *wanted = mode;
-                    *tries = Tries::default();
-                }
-                Command::LeaveAlone(apps) => left_alone = apps,
-                Command::AppsChanged => {}
-                Command::OutputChanged => {
-                    new_output = true;
-                    *tries = Tries::default();
-                }
-                Command::TryAgain => new_output = true,
-            };
+            let mut apply =
+                |command, wanted: &mut Option<Mode>, recovery: &mut Recovery| match command {
+                    Command::Set(mode) => {
+                        *wanted = mode;
+                        // What did not work gets another chance. Only the Mac is still as slow as it was.
+                        recovery.tries = Tries::default();
+                    }
+                    Command::LeaveAlone(apps) => left_alone = apps,
+                    Command::AppsChanged => {}
+                    Command::OutputChanged => {
+                        new_output = true;
+                        recovery.tries = Tries::default();
+                    }
+                    Command::TryAgain => new_output = true,
+                };
             // Without permission every look starts a process, so look less often.
             let waits = matches!(self.status(), Status::NotAllowed);
             let pause = Duration::from_secs(if waits { 3 } else { 1 });
@@ -139,13 +138,13 @@ impl Controller {
             };
             // When a start fails, the filter that played until then ends, and that is a change, too. It must not start the next
             // try.
-            let just_failed = tries.just_failed(Instant::now());
+            let just_failed = recovery.tries.just_failed(Instant::now());
             if just_failed && matches!(command, Some(Command::AppsChanged)) {
                 continue;
             }
             let mut nothing_new = command.is_none();
             if let Some(command) = command {
-                apply(command, &mut wanted, &mut tries);
+                apply(command, &mut wanted, &mut recovery);
             }
             // The user may just have allowed it in System Settings.
             if nothing_new && waits && permission::check() != Permission::Allowed {
@@ -153,14 +152,12 @@ impl Controller {
             }
             // While there is less to ask for, every late answer counts. Before the network is given up, one in twenty has to
             // be late.
-            let bearable = if paces.as_slice().is_empty() { 10 } else { 0 };
+            let last_step = recovery.ladder.step + 1 >= network::PACES.len();
+            let bearable = if last_step { 10 } else { 0 };
             if let Some(now) = &mut running {
                 match now.check_up(bearable) {
                     Health::Good => {}
-                    Health::Slow => {
-                        pace = paces.next();
-                        now.mode = None;
-                    }
+                    Health::Slow => recovery.ladder.down(Instant::now()),
                     // A new one is started below, but not again and again: if it does not help, another one will not either.
                     Health::Stuck if rescued.is_none_or(|at| at.elapsed().as_secs() > 15) => {
                         rescued = Some(Instant::now());
@@ -169,11 +166,12 @@ impl Controller {
                     }
                     Health::Stuck => {}
                     Health::Broken(problem) => {
-                        tries.failed(Instant::now(), false);
+                        recovery.tries.failed(Instant::now(), false);
                         self.stop(&mut running, problem);
                     }
                 }
             }
+            recovery.ladder.look_up(Instant::now());
             if !nothing_new {
                 let starts = wanted.is_some() && running.is_none();
                 if starts && permission::answer() == Permission::Unknown {
@@ -183,7 +181,7 @@ impl Controller {
                 // Of several clicks, or clicks made while macOS was asking, only the last counts.
                 queue
                     .try_iter()
-                    .for_each(|command| apply(command, &mut wanted, &mut tries));
+                    .for_each(|command| apply(command, &mut wanted, &mut recovery));
             }
             // After the queue: a start only gives way to a choice that is still in there.
             let choice = self.choices.load(Relaxed);
@@ -203,10 +201,13 @@ impl Controller {
                     now.engine.fade_out();
                 }
                 self.report(Status::Off);
-                // Off and on again gives the network another chance.
-                paces = network::PACES.into_iter();
-                pace = paces.next();
+                // Off and on again gives everything another chance.
+                recovery = Recovery::default();
                 continue;
+            };
+            let plan = Plan {
+                mode,
+                step: recovery.ladder.step,
             };
             if let Some(now) = &mut running
                 && now.engine.is_on_current_output()
@@ -217,14 +218,14 @@ impl Controller {
                     && !now.leave_out(left_out)
                 {
                     // Start a new filter with the right apps instead.
-                    now.mode = None;
+                    now.role = Role::Meanwhile;
                 }
-                if now.mode == Some(mode) {
+                if now.role == Role::For(plan) {
                     continue;
                 }
             }
             // After a start that has failed, the next one waits for its time, unless there is something new.
-            if nothing_new && !tries.is_next_due(Instant::now()) {
+            if nothing_new && !recovery.tries.is_next_due(Instant::now()) {
                 continue;
             }
             if permission::check() == Permission::Denied {
@@ -237,7 +238,7 @@ impl Controller {
             if running.is_none() && !quietly {
                 self.report(Status::Starting);
             }
-            match self.start_engine(mode, pace, models, &left_alone, &mut running, choice) {
+            match self.start_engine(plan, models, &left_alone, &mut running, choice) {
                 Ok(false) => {} // The next choice is waiting in the queue.
                 Ok(true) => {
                     if let Some(now) = &running {
@@ -247,11 +248,17 @@ impl Controller {
                     }
                 }
                 Err(error) => {
-                    tries.failed(Instant::now(), takes_over(&running));
-                    if tries.is_next_due(Instant::now()) {
+                    let still_plays = takes_over(&running);
+                    recovery.tries.failed(Instant::now(), still_plays);
+                    if recovery.tries.is_next_due(Instant::now()) {
                         // What plays goes on until then.
                         let _ = self.commands.send(Command::TryAgain);
-                    } else {
+                        continue;
+                    }
+                    let will_do =
+                        |now: &Running| matches!(now.role, Role::For(old) if old.mode == mode);
+                    // Without the better one the filter goes on as it is.
+                    if !(still_plays && running.as_ref().is_some_and(will_do)) {
                         self.stop(&mut running, error.to_string());
                     }
                 }
@@ -267,12 +274,11 @@ impl Controller {
         self.report(Status::Failed(problem));
     }
 
-    /// Starts the filter for `mode` in the place of the one in `running`, if any. Gives up, with `false`, when another mode is
+    /// Starts the filter for `plan` in the place of the one in `running`, if any. Gives up, with `false`, when another mode is
     /// chosen after `choice`.
     fn start_engine(
         &self,
-        mode: Mode,
-        pace: Option<network::Pace>,
+        plan: Plan,
         models: &Path,
         left_alone: &[String],
         running: &mut Option<Running>,
@@ -287,9 +293,11 @@ impl Controller {
         }
         let still_wanted = || self.choices.load(Relaxed) == choice;
         let rate = hal::sample_rate(hal::default_output()?)?;
+        // How much of the voice network this Mac can do. `None` once even the least was too much.
+        let pace = network::PACES.get(plan.step).copied();
         let voice = pace.is_some() && rate == dpdf::RATE as f64;
         let models = models.to_owned();
-        let loading = thread::spawn(move || Networks::load(mode, voice, &models));
+        let loading = thread::spawn(move || Networks::load(plan.mode, voice, &models));
         wait(Duration::MAX, || still_wanted() && !loading.is_finished());
         if !still_wanted() {
             return Ok(false);
@@ -307,7 +315,7 @@ impl Controller {
             }
         }
         if let Some(now) = running {
-            now.mode = Some(mode);
+            now.role = Role::For(plan);
         }
         Ok(true)
     }
@@ -358,7 +366,7 @@ impl Controller {
         let late = shared.late_answers.load(Relaxed);
         *running = Some(Running {
             engine,
-            mode: None,
+            role: Role::Meanwhile,
             plain,
             left_out,
             _rate: rate,
@@ -393,10 +401,25 @@ fn takes_over(running: &Option<Running>) -> bool {
     now.is_some_and(|now| now.engine.is_on_current_output())
 }
 
+/// What a filter is started for: the mode, and the step of the ladder that says how much the voice network has to do.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Plan {
+    mode: Mode,
+    step: usize,
+}
+
+/// What the filter that runs is good for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Role {
+    /// It does what it was started for.
+    For(Plan),
+    /// It only plays until the right one takes its place.
+    Meanwhile,
+}
+
 struct Running {
     engine: Engine,
-    /// The mode it was started for. `None` if a better filter is to take its place.
-    mode: Option<Mode>,
+    role: Role,
     /// It is Apple's filter alone.
     plain: bool,
     left_out: Vec<hal::AudioObject>,

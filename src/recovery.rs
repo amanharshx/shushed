@@ -6,6 +6,13 @@ use std::time::{Duration, Instant};
 /// A start has helped if the filter works for so long.
 const TRIAL: Duration = Duration::from_secs(15);
 
+/// All of it starts afresh with Off and On.
+#[derive(Default)]
+pub struct Recovery {
+    pub tries: Tries,
+    pub ladder: Ladder,
+}
+
 /// The starts that failed one after another, and how long to wait before the next one.
 #[derive(Default)]
 pub struct Tries {
@@ -40,6 +47,40 @@ impl Tries {
     pub fn just_failed(&self, now: Instant) -> bool {
         self.failed
             .is_some_and(|before| now < before + Duration::from_secs(2))
+    }
+}
+
+/// How far down `network::PACES` this Mac had to go, because the voice network was too slow.
+///
+/// It may only have been busy. So the first step gets another try after ten minutes, and then after twice as long each time
+/// that it fails again.
+#[derive(Default)]
+pub struct Ladder {
+    /// The place in the list. Behind its end there is no voice network, and Apple's filter plays alone.
+    pub step: usize,
+    wait: Duration,
+    back: Option<Instant>,
+}
+
+impl Ladder {
+    const FIRST: Duration = Duration::from_mins(10);
+    const LONGEST: Duration = Duration::from_hours(6);
+
+    /// This step is too fast for the Mac.
+    pub fn down(&mut self, now: Instant) {
+        if self.step == 0 {
+            self.wait = (2 * self.wait).clamp(Self::FIRST, Self::LONGEST);
+        }
+        self.step += 1;
+        self.back = Some(now + self.wait);
+    }
+
+    /// Goes back to the first step when it is time.
+    pub fn look_up(&mut self, now: Instant) {
+        if self.back.is_some_and(|back| now >= back) {
+            self.step = 0;
+            self.back = None;
+        }
     }
 }
 
@@ -103,5 +144,26 @@ mod tests {
         let later = soon + tries.wait + seconds(3600);
         tries.failed(later, false);
         assert_eq!(tries.wait, seconds(1), "that was a new beginning");
+    }
+
+    #[test]
+    fn a_mac_that_was_too_slow_gets_the_best_setting_back_later_and_later() {
+        let (mut ladder, mut now) = (Ladder::default(), Instant::now());
+        for minutes in [10, 20, 40, 80, 160, 320, 360, 360] {
+            // It goes all the way down, a step every ten seconds.
+            for step in 1..4 {
+                now += seconds(10);
+                ladder.down(now);
+                assert_eq!(ladder.step, step);
+            }
+            let back = now + Duration::from_mins(minutes);
+            ladder.look_up(back - seconds(1));
+            assert_eq!(ladder.step, 3, "before {minutes} minutes are over");
+            ladder.look_up(back);
+            assert_eq!(ladder.step, 0, "after {minutes} minutes");
+            now = back;
+        }
+        ladder.look_up(now + Duration::from_hours(100));
+        assert_eq!(ladder.step, 0, "there is nothing better to go back to");
     }
 }
