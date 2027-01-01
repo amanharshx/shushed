@@ -59,15 +59,19 @@ pub fn run(clip: &Path, folder: &Path, filter: Filter) -> Result<(), AnyError> {
             Err(_) => sleep(Duration::from_millis(20)),
         }
     };
+    let filters = match filter {
+        Filter::Own(..) => ourselves,
+        Filter::OpenApp => open_app(ourselves)?,
+    };
     let taps = match filter {
         Filter::Own(..) => vec![
             Tap::new(Source::Only(&[playing]))?,
-            Tap::new(Source::Only(&[ourselves]))?,
+            Tap::new(Source::Only(&[filters]))?,
         ],
         // That app mutes what it filters, and its user should hear the rest.
         Filter::OpenApp => vec![
             Tap::without_muting(Source::Only(&[playing]))?,
-            Tap::without_muting(Source::Only(&[open_app(ourselves)?]))?,
+            Tap::without_muting(Source::Only(&[filters]))?,
         ],
     };
 
@@ -103,7 +107,14 @@ pub fn run(clip: &Path, folder: &Path, filter: Filter) -> Result<(), AnyError> {
     let own = matches!(filter, Filter::Own(..));
     match filter {
         Filter::Own(networks, block) => run_engine(*networks, block, playing, end)?,
-        Filter::OpenApp => sleep(end - Instant::now()),
+        Filter::OpenApp => {
+            // On macOS 26 the recorder can go deaf, like every tap. So this asks a new one, at a moment when somebody talks in the
+            // clip of scripts/clean-mac.py.
+            sleep(end - Instant::now() - Duration::from_millis(5000));
+            let heard = hal::is_heard(Source::Only(&[filters]))?;
+            println!("a new tap hears the app: {heard}");
+            sleep(end - Instant::now());
+        }
     }
     drop(recorder);
 

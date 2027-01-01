@@ -141,7 +141,7 @@ def make_clip():
 
 
 def self_test(name, voice, *options):
-    """How much quieter the music gets in the pauses, and how much louder the voice, both in dB."""
+    """How much quieter the music gets in the pauses, and how much louder the voice, both in dB. Nothing if the recorder went deaf."""
     folder = OUT / name
     folder.mkdir()
     run("open", "-n", "-W", APP, "--stdout", folder / "log.txt", "--stderr", folder / "errors.txt", "--args",
@@ -149,6 +149,11 @@ def self_test(name, voice, *options):
     print((folder / "log.txt").read_text() + (folder / "errors.txt").read_text())
     # Of every tenth of a second, before and after the filter.
     levels = [[float(level) for level in line.split()] for line in (folder / "levels.txt").read_text().splitlines()]
+    # macOS 26 sometimes gives a tap nothing but silence, also one of the two that record here.
+    last = [max((i for i, pair in enumerate(levels) if pair[which] > -60), default=0) for which in (0, 1)]
+    if last[0] < len(levels) - 30 or last[1] < len(levels) - 60 and "a new tap hears the app: true" in (folder / "log.txt").read_text():
+        print(f"{name}: the recorder went deaf", flush=True)
+        return None
     # The music begins one second into the clip.
     start = next(i for i, (before, _) in enumerate(levels) if before > -60) - 10
     tenth = RATE // 10
@@ -272,9 +277,12 @@ for mode, state in (("Voices", "Voices only"), ("Main Speaker", "Main speaker on
     wait_for(f"{mode} once more", lambda: state in texts())
     time.sleep(5)
     player.kill()
-    gone, kept = self_test(mode, voice, "--app")
+    found = None
+    for attempt in range(12):
+        if found := self_test(f"{mode} {attempt + 1}", voice, "--app"):
+            break
     print("the window says:", texts())
-    if gone < 20 or kept < -10:
+    if not found or found[0] < 20 or found[1] < -10:
         fail(f"{mode} should take at least 20 dB of the music and at most 10 dB of the voice")
 quit_app("quits at the end")
 if crashes := list((Path.home() / "Library/Logs/DiagnosticReports").glob("*hushed*")):
