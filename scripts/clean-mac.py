@@ -261,6 +261,9 @@ for moment in (0.3, 0.6, 0.9, 1.2, 1.5):
     time.sleep(moment)
     quit_app(f"quits after {moment} s")
 
+# How fast this Mac is, with the best setting and with the third. It may be too slow for the best one.
+for pace in (0, 2):
+    self_test(f"pace {pace}", voice, f"--pace={pace}")
 # What a user hears from the app itself. First it gets some sound, to find out how much this Mac can do.
 run("open", APP)
 for mode, state in (("Voices", "Voices only"), ("Main Speaker", "Main speaker only")):
@@ -274,9 +277,6 @@ for mode, state in (("Voices", "Voices only"), ("Main Speaker", "Main speaker on
     if gone < 20 or kept < -10:
         fail(f"{mode} should take at least 20 dB of the music and at most 10 dB of the voice")
 quit_app("quits at the end")
-# How fast this Mac is, with the best setting and with the third. It may be too slow for the best one.
-for pace in (0, 2):
-    self_test(f"pace {pace}", voice, f"--pace={pace}")
 if crashes := list((Path.home() / "Library/Logs/DiagnosticReports").glob("*hushed*")):
     for file in crashes:
         shutil.copy(file, OUT)

@@ -42,6 +42,12 @@ pub fn run(clip: &Path, folder: &Path, filter: Filter) -> Result<(), AnyError> {
     if permission == Permission::Denied {
         return Err("macOS does not let this app hear other apps".into());
     }
+    let ourselves = hal::process(std::process::id() as i32)?;
+    if let Filter::OpenApp = filter {
+        // That app has to notice this process and leave it out. Otherwise each of them would listen to the other, and macOS
+        // gives both silence.
+        sleep(Duration::from_secs(4));
+    }
     let wav = hound::WavReader::open(clip)?;
     let seconds = f64::from(wav.duration()) / f64::from(wav.spec().sample_rate);
     let player = Player(Command::new("/usr/bin/afplay").arg(clip).spawn()?);
@@ -53,7 +59,6 @@ pub fn run(clip: &Path, folder: &Path, filter: Filter) -> Result<(), AnyError> {
             Err(_) => sleep(Duration::from_millis(20)),
         }
     };
-    let ourselves = hal::process(std::process::id() as i32)?;
     let taps = match filter {
         Filter::Own(..) => vec![
             Tap::new(Source::Only(&[playing]))?,
