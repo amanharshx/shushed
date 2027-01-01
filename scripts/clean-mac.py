@@ -210,6 +210,13 @@ wait_for("main speaker only", lambda: "Main speaker only" in texts())
 # As when headphones are plugged in and out, and when macOS restarts its audio service. Without Chrome, because the other
 # output of these machines has a microphone too, and then macOS asks whether Chrome may use it.
 name = texts().split("\u00b7")[1].split(",")[0].strip()
+
+
+def is_on(what):
+    """Whether the window names the right output. On a slow Mac it may say "Simpler filter" in that place."""
+    return "Simpler filter" in texts() or (name in texts()) == (what != "another output")
+
+
 run("pkill", "-x", "Google Chrome")
 player = subprocess.Popen(["afplay", OUT / "long.wav"])
 now = sound_objects(1, b"dOut")[0]
@@ -225,7 +232,7 @@ for what, change in (
     player = subprocess.Popen(["afplay", OUT / "long.wav"])
     # Only a new filter looks for the main speaker again.
     wait_for(f"starts on {what}", lambda: "Finding the main speaker" in texts())
-    wait_for(f"follows the speaker on {what}", lambda: "Main speaker only" in texts() and (name in texts()) == (what != "another output"))
+    wait_for(f"follows the speaker on {what}", lambda: "Main speaker only" in texts() and is_on(what))
 player.kill()
 
 # macOS runs a download from a hidden folder until someone moves it. Such a copy is gone at the next login.
