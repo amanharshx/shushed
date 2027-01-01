@@ -630,11 +630,11 @@ impl History {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
     use std::ops::Range;
     use std::time::Duration;
 
     use super::*;
+    use crate::testing::reading;
 
     fn model() -> Model {
         Model::load(Path::new("models")).expect("run scripts/fetch-models.sh first")
@@ -703,38 +703,6 @@ mod tests {
                 lock.forget();
             }
         }
-    }
-
-    fn say(voice: &str) -> Vec<f32> {
-        let name = format!("shushed-test-{}-{voice}.wav", std::process::id());
-        let file = std::env::temp_dir().join(name);
-        let text = "The harbour was quiet that morning, and nobody expected the letter to arrive before noon. "
-            .repeat(6);
-        let said = std::process::Command::new("say")
-            .args(["-v", voice, "--file-format=WAVE"])
-            .args(["--data-format=LEF32@48000", "-o"])
-            .arg(&file)
-            .arg(text)
-            .status();
-        assert!(
-            said.is_ok_and(|s| s.success()),
-            "could not read with {voice}"
-        );
-        let mut wav = hound::WavReader::open(&file).unwrap();
-        let sound = wav.samples::<f32>().map(|s| s.unwrap()).collect();
-        std::fs::remove_file(&file).unwrap();
-        sound
-    }
-
-    /// Someone reading aloud, from macOS's own voices, at a steady loudness.
-    fn reading(voice: &str, seconds: usize, level: f32) -> Vec<f32> {
-        // Each voice once, and one after another: macOS hangs now and then when many programs want to talk.
-        static VOICES: Mutex<BTreeMap<String, Vec<f32>>> = Mutex::new(BTreeMap::new());
-        let mut voices = VOICES.lock().unwrap_or_else(PoisonError::into_inner);
-        let sound = voices.entry(voice.into()).or_insert_with(|| say(voice));
-        let sound = &sound[..seconds * 48_000];
-        let loudness = (energy(sound) / sound.len() as f32).sqrt();
-        sound.iter().map(|s| s / loudness * level).collect()
     }
 
     fn listen(mut lock: SpeakerLock, sound: &[f32]) -> Vec<f32> {

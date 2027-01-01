@@ -198,6 +198,15 @@ impl Isolator {
     }
 }
 
+#[cfg(test)]
+impl Isolator {
+    /// From now on the unit refuses to work.
+    pub fn stop_working(&mut self) {
+        // SAFETY: created in `new`, and no render is running while we hold `&mut self`.
+        unsafe { AudioUnitUninitialize(self.unit) };
+    }
+}
+
 impl Drop for Isolator {
     fn drop(&mut self) {
         // SAFETY: created in `new`, and no render is running while we hold `&mut self`.

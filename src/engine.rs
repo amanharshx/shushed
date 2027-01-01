@@ -102,6 +102,8 @@ pub struct Shared {
     pub longest: AtomicU64,
     /// Samples for which the speaker model was late, so every voice was played.
     pub late: AtomicU64,
+    /// Blocks in a row, up to now, that the voice filter refused. They are silent.
+    pub failures: AtomicU64,
 }
 
 /// Turns blocks of sound into the voice in them, `delay` samples late. Runs on the audio thread.
@@ -204,8 +206,13 @@ impl Pipeline {
                 .loudness
                 .store(self.power.max(fading).to_bits(), Relaxed);
             self.incoming[..block.len()].copy_from_slice(block);
-            // On failure `block` keeps the original sound, which beats silence.
-            let _ = self.isolator.process(block, &mut self.scratch);
+            if self.isolator.process(block, &mut self.scratch).is_ok() {
+                self.shared.failures.store(0, Relaxed);
+            } else {
+                // It still holds the original sound, and nobody asked for that.
+                block.fill(0.0);
+                self.shared.failures.fetch_add(1, Relaxed);
+            }
             if let Some(speaker) = &mut self.speaker {
                 speaker.process(block);
             }
@@ -482,15 +489,7 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Music-like sound: a chord that is not a voice, so the filter takes most of it out.
-    fn chord(samples: usize) -> Vec<f32> {
-        let note =
-            |hertz: f64, at: usize| (at as f64 * hertz * std::f64::consts::TAU / 48_000.0).sin();
-        (0..samples)
-            .map(|at| (0.05 * (note(110.0, at) + note(277.2, at) + note(1318.5, at))) as f32)
-            .collect()
-    }
+    use crate::testing::chord;
 
     fn play(background: f32, seconds: usize) -> (Vec<f32>, Vec<f32>, usize, Arc<Shared>) {
         let shared = Arc::new(Shared::default());
@@ -552,6 +551,19 @@ mod tests {
             let real = chord(4800).iter().map(|s| s * s).sum::<f32>() / 4800.0;
             assert!((shared.loudness() / real - 1.0).abs() < 0.5, "{broken}");
         }
+    }
+
+    #[test]
+    fn a_filter_that_stops_working_plays_nothing_and_says_so() {
+        let shared = Arc::new(Shared::default());
+        let mut pipeline = Pipeline::new(48_000.0, 128, None, shared.clone()).unwrap();
+        pipeline.isolator.stop_working();
+        let mut sound = chord(12_800);
+        for block in sound.chunks_mut(128) {
+            pipeline.process(block);
+        }
+        assert!(sound.iter().all(|s| *s == 0.0), "the music came through");
+        assert_eq!(shared.failures.load(Relaxed), 100);
     }
 
     #[test]

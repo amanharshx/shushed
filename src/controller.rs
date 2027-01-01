@@ -343,6 +343,10 @@ impl Running {
         if shared.broken.load(Relaxed) {
             return Health::Broken("the speaker model has stopped".into());
         }
+        // A quarter of a second of silence where there should be a voice.
+        if shared.failures.load(Relaxed) > 100 {
+            return Health::Broken("the voice filter has stopped".into());
+        }
         let before = mem::replace(&mut self.cycles, shared.cycles.load(Relaxed));
         self.missing = if self.cycles == before && something_plays(&self.left_out) {
             self.missing + 1

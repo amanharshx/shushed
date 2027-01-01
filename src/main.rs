@@ -23,6 +23,8 @@ mod selftest;
 mod settings;
 mod shortcut;
 mod speaker;
+#[cfg(test)]
+mod testing;
 mod theme;
 mod window;
 
