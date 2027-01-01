@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use std::{fmt, mem};
 
 use crate::apps::{self, LeftOut};
-use crate::engine::{self, AnyError, Engine, Mode, Networks, Shared};
+use crate::engine::{self, AnyError, Engine, Holes, Mode, Networks, Shared};
 use crate::hal::{self, Source, Watch};
 use crate::permission::{self, Permission};
 use crate::recovery::{Doubt, Recovery, Rescue, Tries};
@@ -593,9 +593,8 @@ impl Running {
             return Health::Good;
         }
         self.checked = Instant::now();
-        // In two seconds a few can be real.
         let before = mem::replace(&mut self.holes, shared.holes.load(Relaxed));
-        if self.holes >= before + 40 {
+        if self.holes >= before + Holes::TOO_MANY {
             return Health::Deaf { proven: false };
         }
         // Known already if it only plays until the next one does.
