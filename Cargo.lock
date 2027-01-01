@@ -750,6 +750,7 @@ name = "shushed"
 version = "0.5.0"
 dependencies = [
  "block2",
+ "cc",
  "hound",
  "objc2",
  "objc2-app-kit",
