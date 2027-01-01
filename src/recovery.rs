@@ -89,12 +89,13 @@ impl Rescue {
 /// How far down `network::PACES` this Mac had to go, because the voice network was too slow.
 ///
 /// It may only have been busy. So the first step gets another try after ten minutes, and then after twice as long each time
-/// that it fails again.
+/// that it does not last for as long as that.
 #[derive(Default)]
 pub struct Ladder {
     /// The place in the list. Behind its end there is no voice network, and Apple's filter plays alone.
     pub step: usize,
     wait: Duration,
+    /// When it goes back to the first step, or has gone back the last time.
     back: Option<Instant>,
 }
 
@@ -105,7 +106,9 @@ impl Ladder {
     /// This step is too fast for the Mac.
     pub fn down(&mut self, now: Instant) {
         if self.step == 0 {
-            self.wait = (2 * self.wait).clamp(Self::FIRST, Self::LONGEST);
+            let lasted = self.back.is_none_or(|back| now > back + self.wait);
+            let before = if lasted { Duration::ZERO } else { self.wait };
+            self.wait = (2 * before).clamp(Self::FIRST, Self::LONGEST);
         }
         self.step += 1;
         self.back = Some(now + self.wait);
@@ -115,7 +118,6 @@ impl Ladder {
     pub fn look_up(&mut self, now: Instant) {
         if self.back.is_some_and(|back| now >= back) {
             self.step = 0;
-            self.back = None;
         }
     }
 }
@@ -225,7 +227,12 @@ mod tests {
             assert_eq!(ladder.step, 0, "after {minutes} minutes");
             now = back;
         }
-        ladder.look_up(now + Duration::from_hours(100));
+        // Then it works for a day, until the Mac is busy again.
+        now += Duration::from_hours(24);
+        ladder.look_up(now);
         assert_eq!(ladder.step, 0, "there is nothing better to go back to");
+        ladder.down(now);
+        ladder.look_up(now + Duration::from_mins(10));
+        assert_eq!(ladder.step, 0, "a bad day is over some time");
     }
 }

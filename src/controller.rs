@@ -1,12 +1,13 @@
 //! Starts, stops and restarts the engine on a thread of its own, so that the window never waits for Core Audio.
 
-use std::mem;
+use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::Relaxed};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
+use std::{fmt, mem};
 
 use crate::apps::{self, LeftOut};
 use crate::engine::{self, AnyError, Engine, Mode, Networks, Shared};
@@ -160,14 +161,18 @@ impl Controller {
             if nothing_new && waits && permission::check() != Permission::Allowed {
                 continue;
             }
-            // While there is less to ask for, every late answer counts. Before the network is given up, one in twenty has to
-            // be late.
-            let last_step = recovery.ladder.step + 1 >= network::PACES.len();
-            let bearable = if last_step { 10 } else { 0 };
             if let Some(now) = &mut running {
-                match now.check_up(bearable) {
+                match now.check_up() {
                     Health::Good => {}
-                    Health::Slow => recovery.ladder.down(Instant::now()),
+                    Health::Slow { silent } => {
+                        // Once for each filter: what is further down has not been tried yet.
+                        if now.role.is_on(recovery.ladder.step) {
+                            recovery.ladder.down(Instant::now());
+                        }
+                        if silent {
+                            now.role = Role::HoldsBack;
+                        }
+                    }
                     Health::Stuck if recovery.rescue.may_help(Instant::now()) => {
                         running = None;
                         nothing_new = false;
@@ -266,6 +271,11 @@ impl Controller {
                         now.engine.shared.set_background(self.background());
                     }
                 }
+                Err(error) if error.is::<TooSlow>() => {
+                    // Nobody has heard it. What plays goes on, and the next step is tried at once.
+                    recovery.ladder.down(Instant::now());
+                    let _ = self.commands.send(Command::TryAgain);
+                }
                 Err(error) => {
                     let still_plays = takes_over(&running);
                     recovery.tries.failed(Instant::now(), still_plays);
@@ -304,7 +314,9 @@ impl Controller {
         running: &mut Option<Running>,
         choice: usize,
     ) -> Result<bool, AnyError> {
-        if !takes_over(running) {
+        let now = running.as_ref();
+        let silent = now.is_some_and(|now| now.engine.shared.is_silent());
+        if silent || !takes_over(running) {
             // Loading a network and warming up takes half a second. Until then Apple's filter plays every voice.
             match self.change_engine(Networks::default(), left_alone, running, choice)? {
                 Some(shared) => self.report(Status::On(shared, Without::default())),
@@ -345,7 +357,7 @@ impl Controller {
     }
 
     /// Replaces the engine in `running`, if any, without letting raw sound through. Gives up, with `None`, when another
-    /// mode is chosen after `choice`.
+    /// mode is chosen after `choice`, and with `TooSlow` if the listener would notice that the voice network is.
     fn change_engine(
         &self,
         networks: Networks,
@@ -373,6 +385,11 @@ impl Controller {
                 let _ = self.commands.send(Command::OutputChanged);
                 return Ok(None);
             }
+            // More than one answer in ten was late, or none has come. A setting that is too slow costs the listener more than one
+            // that is a few milliseconds later.
+            if !simpler && (engine.shared.slowness() > 0.25 || engine.shared.is_silent()) {
+                return Err(TooSlow.into());
+            }
         }
         if !still_wanted() {
             return Ok(None);
@@ -387,8 +404,6 @@ impl Controller {
             old.engine.fade_out();
         }
         let shared = engine.shared.clone();
-        // While it was warming up nobody heard it.
-        let late = shared.late_answers.load(Relaxed);
         *running = Some(Running {
             engine,
             role: Role::Meanwhile,
@@ -400,8 +415,6 @@ impl Controller {
             checked: Instant::now(),
             cycles: 0,
             missing: 0,
-            late,
-            slow: 0,
         });
         Ok(Some(shared))
     }
@@ -413,6 +426,18 @@ impl Controller {
         }
     }
 }
+
+/// The voice network gives its answers too late, or none at all.
+#[derive(Debug)]
+struct TooSlow;
+
+impl fmt::Display for TooSlow {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "the voice network is too slow")
+    }
+}
+
+impl Error for TooSlow {}
 
 /// Waits while `more` holds, but no longer than `most`.
 fn wait(most: Duration, more: impl Fn() -> bool) {
@@ -457,6 +482,11 @@ impl Role {
         }
     }
 
+    /// Whether the filter was started for this step of the ladder.
+    fn is_on(self, step: usize) -> bool {
+        matches!(self, Self::For(plan) if plan.step == step)
+    }
+
     /// Whether only the main speaker plays.
     fn follows(self) -> bool {
         matches!(self, Self::For(plan) if plan.mode == Mode::MainSpeaker)
@@ -498,38 +528,36 @@ struct Running {
     checked: Instant,
     cycles: u64,
     missing: u32,
-    /// Late answers of the voice network until then, and how often in a row there had been new ones.
-    late: u64,
-    slow: u32,
 }
 
 enum Health {
     Good,
     /// Apps play, but the filter no longer gets a callback, for example after the Mac slept.
     Stuck,
-    /// The voice network keeps giving answers too late.
-    Slow,
+    /// The voice network gives too many answers too late, or none, and then nothing plays.
+    Slow {
+        silent: bool,
+    },
     /// The speaker model has stopped, and every voice plays.
     NoSpeakerModel,
     Broken(String),
 }
 
 impl Running {
-    /// Looks after the engine, every two seconds. In that time `bearable` answers of the voice network may be late.
-    fn check_up(&mut self, bearable: u64) -> Health {
-        // A quarter of a second of silence. The voice network has stopped or is far too slow, and waiting will not change that.
-        if self.engine.shared.unanswered.load(Relaxed) > 25 {
-            return Health::Slow;
+    /// Looks after the engine: after its voice filter every time, and after the rest every two seconds.
+    fn check_up(&mut self) -> Health {
+        let shared = &self.engine.shared;
+        let silent = shared.is_silent();
+        if silent && self.simpler {
+            return Health::Broken("the voice filter has stopped".into());
+        }
+        if silent || shared.slowness() >= 1.0 {
+            return Health::Slow { silent };
         }
         if self.checked.elapsed() < Duration::from_millis(1900) {
             return Health::Good;
         }
         self.checked = Instant::now();
-        let shared = &self.engine.shared;
-        // A quarter of a second of silence where there should be a voice.
-        if shared.failures.load(Relaxed) > 100 {
-            return Health::Broken("the voice filter has stopped".into());
-        }
         // Known already if it only plays until the next one does.
         if shared.broken.load(Relaxed) && self.role != Role::Meanwhile {
             return Health::NoSpeakerModel;
@@ -542,17 +570,6 @@ impl Running {
         };
         if self.missing >= 2 {
             return Health::Stuck;
-        }
-        // A busy moment does not count, only ten seconds without a good one.
-        let before = mem::replace(&mut self.late, shared.late_answers.load(Relaxed));
-        self.slow = if self.late > before + bearable {
-            self.slow + 1
-        } else {
-            0
-        };
-        if self.slow >= 5 {
-            self.slow = 0;
-            return Health::Slow;
         }
         match self.engine.rest_after(10.0) {
             Ok(()) => Health::Good,

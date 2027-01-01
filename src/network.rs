@@ -39,7 +39,21 @@ impl Pace {
     pub fn delay(self) -> usize {
         (self.later + 1) * HOP
     }
+
+    /// How long an answer should take, in seconds: a bit less than it may.
+    fn limit(self) -> f64 {
+        0.8 * self.time as f64 / RATE as f64
+    }
+
+    /// How much a late answer adds to `Shared::slowness`. So 20 of them are too many, or 100 before the network is given up.
+    fn weight(self) -> f32 {
+        let last = self == PACES[PACES.len() - 1];
+        if last { 0.01 } else { 0.05 }
+    }
 }
+
+/// How much an answer in time takes off `Shared::slowness`. After 20 s without a late one, all of them are forgotten.
+const MAKES_UP: f32 = 0.0005;
 
 /// An answer holds three times 10 ms: what is due, and what plays when the next answer is late, or the next two.
 const PARTS: usize = size_of::<Answer>() / size_of::<[f32; HOP]>();
@@ -56,6 +70,9 @@ pub struct NetworkThread {
     answer: Answer,
     /// How many answers are missing after it, up to what plays now.
     missing: usize,
+    /// See `Shared::slowness`, and what one late answer adds to it.
+    slowness: f32,
+    weight: f32,
     /// What plays until the next one is due, and how many samples of it are left.
     plays: [f32; HOP],
     left: usize,
@@ -84,13 +101,8 @@ impl NetworkThread {
         let worker = thread::Builder::new()
             .name("voice network".into())
             .spawn(move || {
-                // It should be done a bit before its time is over.
-                let (often, limit) = (
-                    HOP as f64 / RATE as f64,
-                    0.8 * pace.time as f64 / RATE as f64,
-                );
-                run_like_audio(often, 0.003, limit);
-                let deadline = Deadline::new(limit);
+                run_like_audio(HOP as f64 / RATE as f64, pace.limit());
+                let deadline = Deadline::new(pace.limit());
                 let (mut heard, mut answer) = ([0.0; HOP], [0.0; PARTS * HOP]);
                 while !state.stop.load(Relaxed) {
                     if sound.pop_entire_slice(&mut heard).is_err() {
@@ -120,6 +132,8 @@ impl NetworkThread {
             delay: pace.delay() + waits,
             answer: [0.0; PARTS * HOP],
             missing: 0,
+            slowness: 0.0,
+            weight: pace.weight(),
             plays: [0.0; HOP],
             left: waits,
             rise: std::array::from_fn(|at| window[at] * window[at]),
@@ -172,7 +186,11 @@ impl NetworkThread {
         }
         if self.missing > 0 {
             self.shared.late_answers.fetch_add(1, Relaxed);
+            self.slowness += self.weight;
+        } else {
+            self.slowness = (self.slowness - MAKES_UP).max(0.0);
         }
+        self.shared.set_slowness(self.slowness);
         let silent = (self.missing + 1).saturating_sub(PARTS);
         self.shared.unanswered.store(silent as u64, Relaxed);
         let mut plays = [0.0; HOP];
@@ -232,6 +250,17 @@ mod tests {
         }
     }
 
+    #[test]
+    fn macos_gives_every_pace_the_time_it_asks_for() {
+        for pace in PACES {
+            let agreed = thread::spawn(move || {
+                let often = HOP as f64 / RATE as f64;
+                run_like_audio(often, pace.limit()) && Deadline::new(pace.limit()).is_some()
+            });
+            assert!(agreed.join().unwrap(), "{pace:?}");
+        }
+    }
+
     fn later(sound: &[f32], samples: usize) -> Vec<f32> {
         let silence = std::iter::repeat_n(0.0, samples);
         silence
@@ -280,8 +309,12 @@ mod tests {
     }
 
     /// Plays `sound`. Before callback number n starts, as many answers have come as `come(n)` says. Returns what is heard, how
-    /// late it is, and how many answers were.
-    fn play(sound: &[f32], block: usize, come: impl Fn(usize) -> usize) -> (Vec<f32>, usize, u64) {
+    /// late it is, and what the thread says about it.
+    fn play(
+        sound: &[f32],
+        block: usize,
+        come: impl Fn(usize) -> usize,
+    ) -> (Vec<f32>, usize, Arc<Shared>) {
         let shared = Arc::new(Shared::default());
         let (network, allowed) = on_command(echo());
         let mut thread = NetworkThread::start(network, PACE, block, shared.clone()).unwrap();
@@ -298,7 +331,7 @@ mod tests {
             taken += before - waiting(&thread);
         }
         allowed.store(usize::MAX, SeqCst);
-        (heard, thread.delay, shared.late_answers.load(Relaxed))
+        (heard, thread.delay, shared)
     }
 
     /// The answers to everything that had come in by the end of an earlier callback.
@@ -311,10 +344,15 @@ mod tests {
         let sound = chord(RATE);
         for block in [60, 96, 120, 128, 256, 512, 1024] {
             let time = PACE.time.div_ceil(block);
-            let (_, _, late) = play(&sound, block, after(time, block));
-            assert_eq!(late, 0, "with callbacks of {block}");
-            let (_, _, late) = play(&sound, block, after(time + 1, block));
-            assert!(late > 0, "with callbacks of {block} there is time to spare");
+            let late = |callbacks| {
+                let (_, _, shared) = play(&sound, block, after(callbacks, block));
+                shared.late_answers.load(Relaxed)
+            };
+            assert_eq!(late(time), 0, "with callbacks of {block}");
+            assert!(
+                late(time + 1) > 0,
+                "with callbacks of {block} there is time to spare"
+            );
         }
     }
 
@@ -325,7 +363,8 @@ mod tests {
         let twice = |n| on_time(n) / 2 * 2;
         let once = |n| if on_time(n) == 51 { 50 } else { on_time(n) };
         for (come, expected) in [(&once as &dyn Fn(_) -> _, 1), (&twice, 40)] {
-            let (heard, delay, late) = play(&sound, BLOCK, come);
+            let (heard, delay, shared) = play(&sound, BLOCK, come);
+            let late = shared.late_answers.load(Relaxed);
             assert!(late >= expected, "only {late} were late");
             let apart = furthest(&heard, &later(&sound, delay));
             assert!(apart < 1e-6, "off by {apart} with {late} late");
@@ -342,8 +381,8 @@ mod tests {
                 answers if (51..=50 + missing).contains(&answers) => 50,
                 answers => answers,
             };
-            let (heard, delay, late) = play(&sound, BLOCK, come);
-            assert_eq!(late as usize, missing);
+            let (heard, delay, shared) = play(&sound, BLOCK, come);
+            assert_eq!(shared.late_answers.load(Relaxed) as usize, missing);
             let wanted = later(&sound, delay);
             // The first one that is missing was guessed.
             let from = delay - PACE.delay() + 51 * HOP;
@@ -362,6 +401,19 @@ mod tests {
     }
 
     #[test]
+    fn a_network_is_too_slow_when_one_answer_in_ten_is_late_but_not_when_one_in_a_hundred_is() {
+        let (sound, on_time) = (chord(4 * RATE), after(2, BLOCK));
+        for (every, too_slow) in [(10, true), (100, false)] {
+            // One of so many only comes with the next.
+            let come = |n| on_time(n) - usize::from(on_time(n) % every == 1);
+            let (_, _, shared) = play(&sound, BLOCK, come);
+            let (late, slowness) = (shared.late_answers.load(Relaxed), shared.slowness());
+            assert!(late >= 3, "only {late} were late");
+            assert_eq!(slowness >= 1.0, too_slow, "{slowness} with {late} late");
+        }
+    }
+
+    #[test]
     fn a_network_that_falls_silent_is_noticed_and_can_be_ended_at_once() {
         let shared = Arc::new(Shared::default());
         let (mut works, mut answers) = (echo(), 0);
@@ -376,11 +428,11 @@ mod tests {
         thread.patient = true;
         let mut sound = chord(50 * HOP);
         sound.chunks_mut(BLOCK).for_each(|b| thread.process(b));
-        assert_eq!(shared.unanswered.load(Relaxed), 0);
+        assert!(!shared.is_silent());
         thread.patient = false;
         let mut sound = chord(3 * RATE);
         sound.chunks_mut(BLOCK).for_each(|b| thread.process(b));
-        assert!(shared.unanswered.load(Relaxed) > 100);
+        assert!(shared.is_silent());
         // Three seconds of sound are waiting for it, and nobody else does.
         let started = Instant::now();
         drop(thread);

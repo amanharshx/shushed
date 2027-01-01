@@ -45,17 +45,17 @@ fn ticks(seconds: f64) -> u64 {
     (seconds * 1e9 * f64::from(ratio[1]) / f64::from(ratio[0])) as u64
 }
 
-/// Gives this thread the scheduling macOS gives audio threads: it works for `work` out of every `period`, and is done
-/// `limit` after its turn came.
-pub fn run_like_audio(period: f64, work: f64, limit: f64) {
+/// Gives this thread the scheduling macOS gives audio threads: it has work once in every `period`, and is done `limit` after
+/// its turn came. Says whether macOS agrees. If not, the thread runs like any other.
+pub fn run_like_audio(period: f64, limit: f64) -> bool {
     const TIME_CONSTRAINT: u32 = 2;
     let of = |seconds| ticks(seconds) as u32;
-    // The last one: it may be interrupted.
-    let policy = [of(period), of(work), of(limit), 1];
+    // How long the work takes may not be more than the limit. The last one: it may be interrupted.
+    let policy = [of(period), of(0.75 * limit), of(limit), 1];
     // SAFETY: plain calls on this thread, with the layout <mach/thread_policy.h> documents.
     unsafe {
         let this = pthread_mach_thread_np(pthread_self());
-        thread_policy_set(this, TIME_CONSTRAINT, policy.as_ptr(), 4);
+        thread_policy_set(this, TIME_CONSTRAINT, policy.as_ptr(), 4) == 0
     }
 }
 

@@ -137,6 +137,8 @@ pub struct Shared {
     pub longest_answer: AtomicU64,
     /// Those that were late. The one before covered for them with a guess.
     pub late_answers: AtomicU64,
+    /// How often that has happened lately, as the bits of an f32. From 1 on, the network is too slow for this Mac.
+    slowness: AtomicU32,
     /// Those in a row, up to now, that were so late that nothing was left to cover for them. They are silent.
     pub unanswered: AtomicU64,
     /// Blocks in a row, up to now, that Apple's filter refused. They are silent, too.
@@ -176,6 +178,19 @@ impl Shared {
         f32::from_bits(self.loudness.load(Relaxed))
     }
 
+    pub fn slowness(&self) -> f32 {
+        f32::from_bits(self.slowness.load(Relaxed))
+    }
+
+    pub fn set_slowness(&self, slowness: f32) {
+        self.slowness.store(slowness.to_bits(), Relaxed);
+    }
+
+    /// Whether nothing has played for a quarter of a second where there should be a voice. Waiting does not change that.
+    pub fn is_silent(&self) -> bool {
+        self.unanswered.load(Relaxed) > 25 || self.failures.load(Relaxed) > 100
+    }
+
     pub fn set_background(&self, share: f32) {
         self.background
             .store(share.clamp(0.0, 1.0).to_bits(), Relaxed);
@@ -190,17 +205,16 @@ impl Pipeline {
         networks: Networks,
         shared: Arc<Shared>,
     ) -> Result<Self, AnyError> {
-        let apple = Isolator::new(rate)?;
-        let rate = rate as usize;
-        let voice = match networks.voice.filter(|_| rate == dpdf::RATE) {
+        let voice = match networks.voice.filter(|_| rate == dpdf::RATE as f64) {
             Some(mut network) => {
                 let pace = network.pace;
                 let answer = move |sound: &_, answer: &mut _| network.push(sound, answer);
                 let thread = NetworkThread::start(answer, pace, block, shared.clone())?;
                 VoiceFilter::Network(Box::new(thread))
             }
-            None => VoiceFilter::Apple(apple, vec![0.0; Isolator::MAX_FRAMES]),
+            None => VoiceFilter::Apple(Isolator::new(rate)?, vec![0.0; Isolator::MAX_FRAMES]),
         };
+        let rate = rate as usize;
         // Everything still in the filters comes out within a second. The voice network has to go on listening for ten, or it
         // takes the next voice for noise.
         let (late, rest) = match &voice {
@@ -355,7 +369,7 @@ impl SpeakerThread {
             .name("speaker".into())
             .spawn(move || {
                 // One answer every 16 ms.
-                run_like_audio(0.016, 0.008, MODEL_TIME);
+                run_like_audio(0.016, MODEL_TIME);
                 let (mut heard, mut answer) =
                     (Vec::with_capacity(4 * rate), Vec::with_capacity(4 * rate));
                 while !state.stop.load(Relaxed) {
@@ -682,7 +696,7 @@ mod tests {
         let mut longest = Duration::ZERO;
         thread::scope(|scope| {
             scope.spawn(|| {
-                run_like_audio(length, length / 4.0, length);
+                run_like_audio(length, length);
                 let (started, mut heard) = (Instant::now(), vec![0.0; block]);
                 for (count, sound) in sound.chunks_exact(block).cycle().enumerate() {
                     let due = Duration::from_secs_f64(count as f64 * length);
