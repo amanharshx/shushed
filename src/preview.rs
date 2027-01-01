@@ -40,7 +40,7 @@ pub fn run(clip: &Path, folder: &Path) -> Result<(), AnyError> {
     let voices = State {
         phase: Phase::Voices,
         mode: Some(Mode::EveryVoice),
-        delay: 65,
+        delay: 50,
         output: "MacBook Air Speakers".into(),
         background: 0.0,
         apps,
@@ -52,7 +52,7 @@ pub fn run(clip: &Path, folder: &Path) -> Result<(), AnyError> {
     let speaker = |phase| State {
         phase,
         mode: Some(Mode::MainSpeaker),
-        delay: 112,
+        delay: 98,
         background: 0.25,
         ..voices.clone()
     };
@@ -116,9 +116,11 @@ pub fn run(clip: &Path, folder: &Path) -> Result<(), AnyError> {
 fn heard(clip: &Path) -> Result<Arc<Shared>, AnyError> {
     let (mut sound, rate) = crate::read(clip)?;
     let shared = Arc::new(Shared::default());
-    let mut pipeline = Pipeline::new(f64::from(rate), 512, Networks::default(), shared.clone())?;
+    let networks = Networks::load(Mode::EveryVoice, true, &crate::models())?;
+    let pipeline = Pipeline::new(f64::from(rate), 120, networks, shared.clone())?;
+    let mut pipeline = pipeline.patient();
     sound
-        .chunks_mut(512)
+        .chunks_mut(120)
         .for_each(|block| pipeline.process(block));
     Ok(shared)
 }
