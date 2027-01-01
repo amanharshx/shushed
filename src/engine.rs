@@ -37,13 +37,13 @@ pub struct Networks {
 }
 
 impl Networks {
-    /// Those that `mode` needs.
-    pub fn load(mode: Mode, folder: &Path) -> Result<Self, AnyError> {
-        let (mut voice, mut speaker) = (None, None);
-        match mode {
-            Mode::EveryVoice => voice = Some(Network::load(folder)?),
-            Mode::MainSpeaker => speaker = Some(Model::load(folder)?),
-        }
+    /// Those for `mode`, with the voice network if it is wanted. If that one cannot be loaded, Apple's filter does its work.
+    pub fn load(mode: Mode, voice: bool, folder: &Path) -> Result<Self, AnyError> {
+        let voice = voice.then(|| Network::load(folder).ok()).flatten();
+        let speaker = match mode {
+            Mode::EveryVoice => None,
+            Mode::MainSpeaker => Some(Model::load(folder)?),
+        };
         Ok(Self { voice, speaker })
     }
 
@@ -266,7 +266,8 @@ impl Pipeline {
                 .loudness
                 .store(self.power.max(fading).to_bits(), Relaxed);
             self.incoming[..block.len()].copy_from_slice(block);
-            if silent >= self.rate {
+            let over = silent >= self.rate;
+            if over {
                 // Only silence can come out of Apple's filter now, and the more of it goes in, the later it notices a voice.
             } else if self.isolator.process(block, &mut self.scratch).is_ok() {
                 self.shared.failures.store(0, Relaxed);
@@ -278,7 +279,9 @@ impl Pipeline {
             if let Some(network) = &mut self.network {
                 network.process(&self.incoming[..block.len()], block);
             }
-            if let Some(speaker) = &mut self.speaker {
+            if let Some(speaker) = &mut self.speaker
+                && !over
+            {
                 speaker.process(block);
             }
             self.mix(block);
@@ -570,7 +573,7 @@ mod tests {
         for background in [0.0, 1.0] {
             let shared = Arc::new(Shared::default());
             shared.set_background(background);
-            let networks = Networks::load(Mode::EveryVoice, Path::new("models")).unwrap();
+            let networks = Networks::load(Mode::EveryVoice, true, Path::new("models")).unwrap();
             let pipeline = Pipeline::new(48_000.0, 120, networks, shared).unwrap();
             let (mut pipeline, mut heard) = (pipeline.patient(), original.clone());
             heard
@@ -627,7 +630,7 @@ mod tests {
 
     #[test]
     fn the_audio_thread_never_takes_memory() {
-        let load = |mode| Networks::load(mode, Path::new("models")).unwrap();
+        let load = |mode| Networks::load(mode, true, Path::new("models")).unwrap();
         for networks in [
             Networks::default(),
             load(Mode::EveryVoice),

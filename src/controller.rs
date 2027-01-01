@@ -270,21 +270,15 @@ impl Controller {
         }
         let still_wanted = || self.choices.load(Relaxed) == choice;
         let rate = hal::sample_rate(hal::default_output()?)?;
-        let apple_is_enough = mode == Mode::EveryVoice;
-        let mut networks = Networks::default();
-        if !(apple_is_enough && (time.is_none() || rate != dpdf::RATE as f64)) {
-            let models = models.to_owned();
-            let loading = thread::spawn(move || Networks::load(mode, &models));
-            wait(Duration::MAX, || still_wanted() && !loading.is_finished());
-            if !still_wanted() {
-                return Ok(None);
-            }
-            match loading.join().map_err(|_| "loading the network crashed")? {
-                Ok(loaded) => networks = loaded,
-                Err(_) if apple_is_enough => {}
-                Err(error) => return Err(error),
-            }
+        let voice = time.is_some() && rate == dpdf::RATE as f64;
+        let models = models.to_owned();
+        let loading = thread::spawn(move || Networks::load(mode, voice, &models));
+        wait(Duration::MAX, || still_wanted() && !loading.is_finished());
+        if !still_wanted() {
+            return Ok(None);
         }
+        let loaded = loading.join().map_err(|_| "loading the networks crashed")?;
+        let mut networks = loaded?;
         if let (Some(voice), Some(time)) = (&mut networks.voice, time) {
             voice.time = time;
         }

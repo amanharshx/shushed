@@ -2,9 +2,9 @@
 //!
 //! shushed    the menu bar app
 //! shushed permission    end with 0 if macOS lets the app hear others. The app asks itself this way, see `permission.rs`
-//! shushed clean <in.wav> <out.wav> [--main-speaker | --apple]    filter a file with the same code
+//! shushed clean <in.wav> <out.wav> [--main-speaker] [--apple]    filter a file with the same code
 //! shushed preview <clip.wav> <folder>    draw the window in every state to image files
-//! shushed selftest <clip.wav> <folder> [--main-speaker | --apple] [--block=512]
+//! shushed selftest <clip.wav> <folder> [--main-speaker] [--apple] [--block=512]
 //!               prove the live path and measure its delay. Silent if the clip starts with a second of silence.
 //!               `--block` is in samples at 48 kHz.
 //! `--apple` leaves out DPDFNet, as the app does where the output does not run at 48 kHz.
@@ -43,9 +43,9 @@ use speaker::SpeakerLock;
 
 const USAGE: &str = "usage: shushed    open the app
        shushed apps
-       shushed clean <in.wav> <out.wav> [--main-speaker | --apple]
+       shushed clean <in.wav> <out.wav> [--main-speaker] [--apple]
        shushed preview <clip.wav> <folder>
-       shushed selftest <clip.wav> <folder> [--main-speaker | --apple] [--block=512]";
+       shushed selftest <clip.wav> <folder> [--main-speaker] [--apple] [--block=512]";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -83,16 +83,18 @@ fn main() {
 
 /// The networks that the command line asks for.
 fn networks(options: &[&str]) -> Result<Networks, AnyError> {
-    if options.contains(&"--apple") {
-        return Ok(Networks::default());
-    }
-    let main = options.contains(&"--main-speaker");
+    let has = |option| options.contains(&option);
+    let (main, voice) = (has("--main-speaker"), !has("--apple"));
     let mode = if main {
         Mode::MainSpeaker
     } else {
         Mode::EveryVoice
     };
-    Networks::load(mode, &models())
+    let networks = Networks::load(mode, voice, &models())?;
+    if voice && networks.voice.is_none() {
+        return Err("the voice network is missing, scripts/fetch-models.sh downloads it".into());
+    }
+    Ok(networks)
 }
 
 /// Ends the process at once. A normal exit takes the speaker model's library apart first, and crashes when another thread
