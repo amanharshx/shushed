@@ -1,0 +1,4 @@
+# The oldest macOS that Shushed runs on, as in scripts/Info.plist. Without this the C engine would be compiled for the macOS of
+# the Mac that builds it.
+[env]
+MACOSX_DEPLOYMENT_TARGET = "14.4"
