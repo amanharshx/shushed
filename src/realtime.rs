@@ -50,8 +50,8 @@ fn ticks(seconds: f64) -> u64 {
 pub fn run_like_audio(period: f64, limit: f64) -> bool {
     const TIME_CONSTRAINT: u32 = 2;
     let of = |seconds| ticks(seconds) as u32;
-    // How long the work takes may not be more than the limit. The last one: it may be interrupted.
-    let policy = [of(period), of(0.75 * limit), of(limit), 1];
+    // The work may take all of the time until the limit. The last one: it may be interrupted.
+    let policy = [of(period), of(limit), of(limit), 1];
     // SAFETY: plain calls on this thread, with the layout <mach/thread_policy.h> documents.
     unsafe {
         let this = pthread_mach_thread_np(pthread_self());
