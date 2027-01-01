@@ -118,6 +118,10 @@ def make_clip():
     run("say", "-o", OUT / "said.wav", "--data-format=LEI16@48000", SAID)
     with wave.open(str(OUT / "said.wav")) as file:
         said = array.array("h", file.readframes(file.getnframes()))
+    # The same again and again, for the steps that need somebody who keeps talking.
+    with wave.open(str(OUT / "long.wav"), "w") as file:
+        file.setparams((1, 2, RATE, 0, "NONE", ""))
+        file.writeframes(said.tobytes() * 5)
     random.seed(1)
     bars = []
     for chord in [(220, 277.2, 329.6, 440), (174.6, 220, 261.6, 349.2), (196, 246.9, 293.7, 392), (164.8, 207.7, 246.9, 329.6)]:
@@ -207,7 +211,6 @@ wait_for("main speaker only", lambda: "Main speaker only" in texts())
 # output of these machines has a microphone too, and then macOS asks whether Chrome may use it.
 name = texts().split("\u00b7")[1].split(",")[0].strip()
 run("pkill", "-x", "Google Chrome")
-run("say", "-o", OUT / "long.wav", "--data-format=LEI16@48000", " ".join([SAID] * 5))
 player = subprocess.Popen(["afplay", OUT / "long.wav"])
 now = sound_objects(1, b"dOut")[0]
 other = next(d for d in sound_objects(1, b"dev#") if d != now and sound_objects(d, b"stm#", b"outp"))
