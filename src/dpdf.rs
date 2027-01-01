@@ -7,9 +7,11 @@
 //! known. On a fast Mac this file waits for one later frame only, guesses the other half of the second, and asks the
 //! network again. Then the network forgets the guess. That takes 10 ms off the delay and 0.2 dB off the quality.
 
-use std::ffi::{c_int, c_uint};
+use std::ffi::{c_int, c_uint, c_void};
+use std::fs::File;
+use std::os::fd::AsRawFd;
 use std::path::Path;
-use std::ptr::NonNull;
+use std::ptr::{self, NonNull};
 use std::sync::Arc;
 
 use realfft::num_complex::Complex32;
@@ -407,6 +409,15 @@ struct Model {
 }
 
 unsafe extern "C" {
+    fn mmap(
+        at: *mut c_void,
+        size: usize,
+        access: c_int,
+        flags: c_int,
+        file: c_int,
+        from: i64,
+    ) -> *mut c_void;
+    fn munmap(at: *mut c_void, size: usize) -> c_int;
     fn dpdf_model_create_config(
         weights: *const f32,
         count: usize,
@@ -433,14 +444,23 @@ unsafe impl Send for Decider {}
 
 impl Decider {
     fn load(file: &Path) -> Result<Self, AnyError> {
-        let file = std::fs::read(file)?;
-        let weights = file.as_chunks().0.iter();
-        let weights: Vec<f32> = weights.map(|four| f32::from_le_bytes(*four)).collect();
+        let file = File::open(file)?;
+        let size = file.metadata()?.len() as usize;
         // With the large tables in whole numbers of 8 bits, which is what makes it fast.
         let (tier, bits, parts) = (4, 8, 7);
-        // SAFETY: `weights` has as many numbers as it says. The engine checks that they fit, and copies them.
-        let model =
-            unsafe { dpdf_model_create_config(weights.as_ptr(), weights.len(), tier, bits, parts) };
+        // Memory of our own for the file would stay with the app: macOS keeps it ready after it was freed.
+        // SAFETY: `weights` is a new place of `size` bytes, and the engine has copied what it needs when it is given back. The
+        // engine also checks that there are as many numbers as it expects.
+        let model = unsafe {
+            let (nowhere, read_only, private) = (ptr::null_mut(), 1, 2);
+            let weights = mmap(nowhere, size, read_only, private, file.as_raw_fd(), 0);
+            if weights.addr() == usize::MAX {
+                return Err(std::io::Error::last_os_error().into());
+            }
+            let model = dpdf_model_create_config(weights.cast(), size / 4, tier, bits, parts);
+            munmap(weights, size);
+            model
+        };
         Ok(Self {
             model: NonNull::new(model).ok_or("this is not the voice network")?,
             unused: vec![Complex32::ZERO; BINS],
