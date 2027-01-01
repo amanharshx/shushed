@@ -565,14 +565,14 @@ impl Cycle<'_> {
     }
 }
 
-/// Whether a new tap hears any sound from `source` within half a second. It does not mute anything.
+/// Whether a new tap hears any sound from `source` within half a second, above -120 dB. It does not mute anything.
 pub fn is_heard(source: Source) -> Result<bool> {
     let tap = Tap::without_muting(source)?;
     let device = Aggregate::new(default_output()?, &[&tap])?;
     let heard = Arc::new(AtomicBool::new(false));
     let notes = heard.clone();
     let callback = Box::new(move |cycle: Cycle| {
-        if cycle.tap(0).iter().any(|sample| *sample != 0.0) {
+        if cycle.tap(0).iter().any(|sample| sample.abs() > 1e-6) {
             notes.store(true, Relaxed);
         }
     });

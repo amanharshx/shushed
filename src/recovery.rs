@@ -92,18 +92,24 @@ impl Rescue {
 pub struct Doubt {
     last: Option<Instant>,
     wait: Duration,
+    cycles: u64,
 }
 
 impl Doubt {
     const FIRST: Duration = Duration::from_secs(1);
     const LONGEST: Duration = Duration::from_secs(60);
 
-    /// `hears` is whether there was a sound within the last second.
-    pub fn is_due(&mut self, hears: bool, now: Instant) -> bool {
-        if hears {
-            *self = Self::default();
+    /// `hears` is whether there was a sound within the last second, and `cycles` how many callbacks there have been. Without new ones
+    /// no app plays, and there is nothing to doubt.
+    pub fn is_due(&mut self, hears: bool, cycles: u64, now: Instant) -> bool {
+        if hears || cycles == self.cycles {
+            *self = Self {
+                cycles,
+                ..Self::default()
+            };
             return false;
         }
+        self.cycles = cycles;
         let last = *self.last.get_or_insert(now);
         let due = now >= last + self.wait.max(Self::FIRST);
         if due {
@@ -241,11 +247,19 @@ mod tests {
     #[test]
     fn a_filter_that_hears_nothing_is_checked_less_and_less_often_until_it_hears_again() {
         let (mut doubt, start) = (Doubt::default(), Instant::now());
-        for _ in 0..2 {
-            assert!(!doubt.is_due(true, start));
-            let due = (0..200).filter(|second| doubt.is_due(false, start + seconds(*second)));
-            assert_eq!(due.collect::<Vec<_>>(), [1, 3, 7, 15, 31, 63, 123, 183]);
-        }
+        let checks = |doubt: &mut Doubt| -> Vec<u64> {
+            let mut due =
+                |second: &u64| doubt.is_due(false, 400 * second + 400, start + seconds(*second));
+            (0..200).filter(|second| due(second)).collect()
+        };
+        let expected = [1, 3, 7, 15, 31, 63, 123, 183];
+        assert_eq!(checks(&mut doubt), expected);
+        assert!(!doubt.is_due(true, 1, start), "there is a sound");
+        assert_eq!(checks(&mut doubt), expected);
+        // After a minute in which nothing played.
+        let last = 400 * 199 + 400;
+        assert!((0..60).all(|second| !doubt.is_due(false, last, start + seconds(second))));
+        assert_eq!(checks(&mut doubt), expected);
     }
 
     #[test]

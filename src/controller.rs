@@ -200,7 +200,12 @@ impl Controller {
                     }
                 }
             }
-            recovery.ladder.look_up(Instant::now());
+            // Only while something plays. Then the warm-up shows whether the Mac is fast enough by now, and nobody hears it if not.
+            if let Some(now) = &running
+                && now.engine.shared.loudness() > 0.0
+            {
+                recovery.ladder.look_up(Instant::now());
+            }
             if !nothing_new {
                 let starts = wanted.is_some() && running.is_none();
                 if starts && permission::answer() == Permission::Unknown {
@@ -572,8 +577,9 @@ impl Running {
             return Health::Slow { silent };
         }
         let hears = || shared.loudness() > 0.0;
+        let cycles = shared.cycles.load(Relaxed);
         let source = Source::EverythingExcept(&self.left_out.processes);
-        if self.doubt.is_due(hears(), Instant::now())
+        if self.doubt.is_due(hears(), cycles, Instant::now())
             && something_plays(&self.left_out.processes)
             && hal::is_heard(source).unwrap_or(false)
         {

@@ -181,7 +181,8 @@ struct Holes {
 impl Holes {
     /// How many end in `sound`, which goes on where the last one ended.
     fn count(&mut self, sound: &[f32]) -> u64 {
-        const LOUD: f32 = 0.001;
+        // More than one step of 8 bits, as in old games. There, every quiet moment is a row of zeros.
+        const LOUD: f32 = 0.01;
         let mut found = 0;
         for sample in sound.iter().map(|sample| sample.abs()) {
             if sample == 0.0 {
@@ -795,10 +796,12 @@ mod tests {
     #[test]
     fn holes_in_the_sound_are_counted_but_not_the_pauses_between_words() {
         let mut talk = reading("Daniel", 6, 0.1);
-        // As in a film or a game: nothing at all between the words, and steps of 16 bits.
-        talk.iter_mut()
-            .for_each(|s| *s = (*s * 32_768.0).round() / 32_768.0);
-        assert!(Holes::default().count(&talk) < 6);
+        // As in a film or a game: nothing at all between the words, and steps of 16 or 8 bits.
+        for steps in [32_768.0, 128.0] {
+            let talk: Vec<f32> = talk.iter().map(|s| (s * steps).round() / steps).collect();
+            let found = Holes::default().count(&talk);
+            assert!(found < 6, "{found} with {steps} steps");
+        }
         // What a tap gave on macOS 26: in every block of 240 samples, 34 are missing.
         for block in talk.chunks_mut(240) {
             let from = block.len().saturating_sub(34);
