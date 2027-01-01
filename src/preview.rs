@@ -88,6 +88,7 @@ pub fn run(clip: &Path, folder: &Path) -> Result<(), AnyError> {
                 Some(Mode::EveryVoice),
             ),
         ),
+        ("12-without-speaker", speaker(Phase::WithoutSpeaker)),
     ];
     let nobody = NSObject::new();
     // SAFETY: constants of AppKit.

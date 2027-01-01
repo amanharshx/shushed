@@ -437,12 +437,13 @@ impl App {
             Status::Asking => Phase::Asking,
             Status::NotAllowed => Phase::NotAllowed,
             Status::Failed(error) => Phase::Failed(error.clone()),
-            Status::On(shared) => {
+            Status::On(shared, without) => {
                 delay = shared.delay.load(Relaxed).div_ceil(1000);
                 sound = Some(shared.clone());
                 match settings.mode {
                     _ if delay == 0 => Phase::Ready,
                     _ if parts.comparing.get() => Phase::Comparing,
+                    Some(Mode::MainSpeaker) if without.speaker_model => Phase::WithoutSpeaker,
                     Some(Mode::MainSpeaker) if shared.locked.load(Relaxed) => Phase::Following,
                     Some(Mode::MainSpeaker) => Phase::Listening,
                     _ => Phase::Voices,

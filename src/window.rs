@@ -37,6 +37,8 @@ pub enum Phase {
     /// Every voice plays until the main speaker is found.
     Listening,
     Following,
+    /// Main Speaker is on, but every voice plays, because the speaker model does not work.
+    WithoutSpeaker,
     /// The user is holding the button that brings everything back.
     Comparing,
     Failed(String),
@@ -47,7 +49,11 @@ impl Phase {
     pub fn plays(&self) -> bool {
         matches!(
             self,
-            Self::Voices | Self::Listening | Self::Following | Self::Comparing
+            Self::Voices
+                | Self::Listening
+                | Self::Following
+                | Self::WithoutSpeaker
+                | Self::Comparing
         )
     }
 }
@@ -100,6 +106,7 @@ impl State {
             Phase::Voices => ("Voices only", behind()),
             Phase::Listening => ("Finding the main speaker", "Every voice plays until someone has talked for a few seconds.".into()),
             Phase::Following => ("Main speaker only", behind()),
+            Phase::WithoutSpeaker => ("Voices only", "Main Speaker is not working, so every voice plays.".into()),
             Phase::Comparing => ("The original", "Everything that plays, with the music and the noise.".into()),
             Phase::Failed(error) => {
                 let mut error = error.chars();
@@ -117,7 +124,7 @@ impl State {
             Phase::NotAllowed => Some(("Open System Settings", sel!(openSettings:))),
             Phase::Off => Some(("Turn On", sel!(start:))),
             Phase::Following => Some(("Choose Speaker Again", sel!(chooseSpeakerAgain:))),
-            Phase::Failed(_) => Some(("Try Again", sel!(start:))),
+            Phase::WithoutSpeaker | Phase::Failed(_) => Some(("Try Again", sel!(start:))),
             _ => None,
         }
     }

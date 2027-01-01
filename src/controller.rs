@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use crate::engine::{self, AnyError, Engine, Mode, Networks, Shared};
 use crate::hal::{self, Source, Watch};
 use crate::permission::{self, Permission};
-use crate::recovery::{Recovery, Tries};
+use crate::recovery::{Recovery, Rescue, Tries};
 use crate::{apps, dpdf, network};
 
 enum Command {
@@ -32,9 +32,16 @@ pub enum Status {
     Starting,
     /// Waiting for the user to answer macOS's permission prompt.
     Asking,
-    On(Arc<Shared>),
+    On(Arc<Shared>, Without),
     NotAllowed,
     Failed(String),
+}
+
+/// What the filter that plays has to do without. As long as it is still loading, nothing counts as missing.
+#[derive(Clone, Copy, Default)]
+pub struct Without {
+    /// Every voice plays, although the user has chosen Main Speaker.
+    pub speaker_model: bool,
 }
 
 #[derive(Clone)]
@@ -75,7 +82,7 @@ impl Controller {
     /// How much of everything else to leave in, from 0 to 1.
     pub fn set_background(&self, share: f32) {
         self.background.store(share.to_bits(), Relaxed);
-        if let Status::On(shared) = self.status() {
+        if let Status::On(shared, _) = self.status() {
             shared.set_background(share);
         }
     }
@@ -93,7 +100,7 @@ impl Controller {
 
     /// Lets every voice through again until a new main speaker is found.
     pub fn choose_speaker_again(&self) {
-        if let Status::On(shared) = self.status() {
+        if let Status::On(shared, _) = self.status() {
             shared.forget.store(true, Relaxed);
             shared.locked.store(false, Relaxed);
         }
@@ -107,7 +114,6 @@ impl Controller {
         let mut wanted = None;
         let mut left_alone = Vec::new();
         let mut running: Option<Running> = None;
-        let mut rescued: Option<Instant> = None;
         let mut recovery = Recovery::default();
         // Watched for as long as the app runs, so that no change is missed while an engine starts or after one failed.
         let _default = Watch::default_output(self.sends(|| Command::OutputChanged));
@@ -120,6 +126,7 @@ impl Controller {
                         *wanted = mode;
                         // What did not work gets another chance. Only the Mac is still as slow as it was.
                         recovery.tries = Tries::default();
+                        recovery.rescue = Rescue::default();
                     }
                     Command::LeaveAlone(apps) => left_alone = apps,
                     Command::AppsChanged => {}
@@ -158,13 +165,20 @@ impl Controller {
                 match now.check_up(bearable) {
                     Health::Good => {}
                     Health::Slow => recovery.ladder.down(Instant::now()),
-                    // A new one is started below, but not again and again: if it does not help, another one will not either.
-                    Health::Stuck if rescued.is_none_or(|at| at.elapsed().as_secs() > 15) => {
-                        rescued = Some(Instant::now());
+                    Health::Stuck if recovery.rescue.may_help(Instant::now()) => {
                         running = None;
                         nothing_new = false;
                     }
                     Health::Stuck => {}
+                    Health::NoSpeakerModel => {
+                        now.role = Role::Meanwhile;
+                        recovery.rescue.speaker_stopped(Instant::now());
+                        nothing_new = false;
+                    }
+                    Health::Broken(_) if recovery.rescue.may_help(Instant::now()) => {
+                        now.role = Role::HoldsBack;
+                        nothing_new = false;
+                    }
                     Health::Broken(problem) => {
                         recovery.tries.failed(Instant::now(), false);
                         self.stop(&mut running, problem);
@@ -196,7 +210,7 @@ impl Controller {
                 // Plugging in headphones reports several changes in a row, and the new device needs a moment.
                 thread::sleep(Duration::from_millis(200));
             }
-            let Some(mode) = wanted else {
+            let Some(chosen) = wanted else {
                 if let Some(now) = running.take() {
                     now.engine.fade_out();
                 }
@@ -206,7 +220,7 @@ impl Controller {
                 continue;
             };
             let plan = Plan {
-                mode,
+                mode: recovery.rescue.mode(chosen),
                 step: recovery.ladder.step,
             };
             if let Some(now) = &mut running
@@ -218,7 +232,7 @@ impl Controller {
                     && !now.leave_out(left_out)
                 {
                     // Start a new filter with the right apps instead.
-                    now.role = Role::Meanwhile;
+                    now.role = Role::HoldsBack;
                 }
                 if now.role == Role::For(plan) {
                     continue;
@@ -242,7 +256,7 @@ impl Controller {
                 Ok(false) => {} // The next choice is waiting in the queue.
                 Ok(true) => {
                     if let Some(now) = &running {
-                        self.report(Status::On(now.engine.shared.clone()));
+                        self.report(now.status(chosen));
                         // Last, because it may have been changed until now.
                         now.engine.shared.set_background(self.background());
                     }
@@ -255,11 +269,12 @@ impl Controller {
                         let _ = self.commands.send(Command::TryAgain);
                         continue;
                     }
-                    let will_do =
-                        |now: &Running| matches!(now.role, Role::For(old) if old.mode == mode);
-                    // Without the better one the filter goes on as it is.
-                    if !(still_plays && running.as_ref().is_some_and(will_do)) {
-                        self.stop(&mut running, error.to_string());
+                    match &running {
+                        // It is not the right one, but it lets nothing but voices through.
+                        Some(now) if still_plays && now.role.will_do(plan.mode) => {
+                            self.report(now.status(chosen));
+                        }
+                        _ => self.stop(&mut running, error.to_string()),
                     }
                 }
             }
@@ -287,7 +302,7 @@ impl Controller {
         if !takes_over(running) {
             // Loading a network and warming up takes half a second. Until then Apple's filter plays every voice.
             match self.change_engine(Networks::default(), left_alone, running, choice)? {
-                Some(shared) => self.report(Status::On(shared)),
+                Some(shared) => self.report(Status::On(shared, Without::default())),
                 None => return Ok(false),
             }
         }
@@ -307,7 +322,11 @@ impl Controller {
         if let (Some(voice), Some(pace)) = (&mut networks.voice, pace) {
             voice.pace = pace;
         }
-        let plays_already = networks.are_none() && running.as_ref().is_some_and(|now| now.plain);
+        let plays_already = networks.are_none()
+            && running.as_ref().is_some_and(|now| {
+                // One that only holds the apps back has to go, even if the next one is of the same kind.
+                now.plain && now.role != Role::HoldsBack
+            });
         if !plays_already {
             let changed = self.change_engine(networks, left_alone, running, choice)?;
             if changed.is_none() {
@@ -413,8 +432,27 @@ struct Plan {
 enum Role {
     /// It does what it was started for.
     For(Plan),
-    /// It only plays until the right one takes its place.
+    /// It plays every voice until the right one takes its place.
     Meanwhile,
+    /// It no longer does its work. It only holds the apps back until the next one plays.
+    HoldsBack,
+}
+
+impl Role {
+    /// Whether the filter may go on when the right one for `mode` cannot be started. For somebody who wants the main speaker
+    /// every voice will do until then, but not the other way round.
+    fn will_do(self, mode: Mode) -> bool {
+        match self {
+            Self::For(plan) => plan.mode == mode || plan.mode == Mode::EveryVoice,
+            Self::Meanwhile => true,
+            Self::HoldsBack => false,
+        }
+    }
+
+    /// Whether only the main speaker plays.
+    fn follows(self) -> bool {
+        matches!(self, Self::For(plan) if plan.mode == Mode::MainSpeaker)
+    }
 }
 
 struct Running {
@@ -439,6 +477,8 @@ enum Health {
     Stuck,
     /// The voice network keeps giving answers too late.
     Slow,
+    /// The speaker model has stopped, and every voice plays.
+    NoSpeakerModel,
     Broken(String),
 }
 
@@ -450,12 +490,13 @@ impl Running {
         }
         self.checked = Instant::now();
         let shared = &self.engine.shared;
-        if shared.broken.load(Relaxed) {
-            return Health::Broken("the speaker model has stopped".into());
-        }
         // A quarter of a second of silence where there should be a voice.
         if shared.failures.load(Relaxed) > 100 {
             return Health::Broken("the voice filter has stopped".into());
+        }
+        // Known already if it only plays until the next one does.
+        if shared.broken.load(Relaxed) && self.role != Role::Meanwhile {
+            return Health::NoSpeakerModel;
         }
         let before = mem::replace(&mut self.cycles, shared.cycles.load(Relaxed));
         self.missing = if self.cycles == before && something_plays(&self.left_out) {
@@ -491,6 +532,14 @@ impl Running {
         }
         done
     }
+
+    /// What to tell somebody who has chosen `mode`.
+    fn status(&self, mode: Mode) -> Status {
+        let without = Without {
+            speaker_model: mode == Mode::MainSpeaker && !self.role.follows(),
+        };
+        Status::On(self.engine.shared.clone(), without)
+    }
 }
 
 /// Whether any app but those left out is playing sound.
@@ -511,4 +560,30 @@ fn processes_of(apps: &[String]) -> hal::Result<Vec<hal::AudioObject>> {
     }
     processes.sort_unstable();
     Ok(processes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_filter_ends_only_if_it_would_play_too_little_or_nothing() {
+        use Mode::{EveryVoice, MainSpeaker};
+        let plays = |mode| Role::For(Plan { mode, step: 1 });
+        for (role, wanted, goes_on) in [
+            // A better one of the same kind could not be started.
+            (plays(EveryVoice), EveryVoice, true),
+            (plays(MainSpeaker), MainSpeaker, true),
+            // Main Speaker cannot be started, or has stopped.
+            (plays(EveryVoice), MainSpeaker, true),
+            (Role::Meanwhile, MainSpeaker, true),
+            // Apple's filter is still alone.
+            (Role::Meanwhile, EveryVoice, true),
+            (plays(MainSpeaker), EveryVoice, false),
+            (Role::HoldsBack, EveryVoice, false),
+            (Role::HoldsBack, MainSpeaker, false),
+        ] {
+            assert_eq!(role.will_do(wanted), goes_on, "{role:?} for {wanted:?}");
+        }
+    }
 }

@@ -3,13 +3,16 @@
 
 use std::time::{Duration, Instant};
 
-/// A start has helped if the filter works for so long.
+use crate::engine::Mode;
+
+/// A filter that has worked for so long has helped. If one stops sooner, the next one would, too.
 const TRIAL: Duration = Duration::from_secs(15);
 
 /// All of it starts afresh with Off and On.
 #[derive(Default)]
 pub struct Recovery {
     pub tries: Tries,
+    pub rescue: Rescue,
     pub ladder: Ladder,
 }
 
@@ -47,6 +50,39 @@ impl Tries {
     pub fn just_failed(&self, now: Instant) -> bool {
         self.failed
             .is_some_and(|before| now < before + Duration::from_secs(2))
+    }
+}
+
+/// The filters that were started because the one before had stopped working.
+#[derive(Default)]
+pub struct Rescue {
+    last: Option<Instant>,
+    /// The speaker model does not last, so every voice plays until the user chooses again.
+    every_voice: bool,
+}
+
+impl Rescue {
+    /// Whether to start another one. Not if the last one did not help.
+    pub fn may_help(&mut self, now: Instant) -> bool {
+        let may = self.last.is_none_or(|last| now > last + TRIAL);
+        if may {
+            self.last = Some(now);
+        }
+        may
+    }
+
+    /// The speaker model has stopped. If a new one does not last either, it has to go without.
+    pub fn speaker_stopped(&mut self, now: Instant) {
+        self.every_voice = !self.may_help(now);
+    }
+
+    /// What to play for somebody who has chosen `mode`.
+    pub fn mode(&self, mode: Mode) -> Mode {
+        if self.every_voice {
+            Mode::EveryVoice
+        } else {
+            mode
+        }
     }
 }
 
@@ -144,6 +180,32 @@ mod tests {
         let later = soon + tries.wait + seconds(3600);
         tries.failed(later, false);
         assert_eq!(tries.wait, seconds(1), "that was a new beginning");
+    }
+
+    #[test]
+    fn a_filter_that_stops_is_replaced_unless_the_last_one_has_just_been() {
+        let (mut rescue, start) = (Rescue::default(), Instant::now());
+        assert!(rescue.may_help(start));
+        assert!(!rescue.may_help(start + seconds(3)));
+        assert!(!rescue.may_help(start + seconds(15)));
+        assert!(rescue.may_help(start + seconds(16)));
+        assert!(!rescue.may_help(start + seconds(20)));
+    }
+
+    #[test]
+    fn main_speaker_falls_back_to_every_voice_when_a_new_speaker_model_stops_too() {
+        let (mut rescue, start) = (Rescue::default(), Instant::now());
+        rescue.speaker_stopped(start);
+        assert_eq!(rescue.mode(Mode::MainSpeaker), Mode::MainSpeaker);
+        rescue.speaker_stopped(start + seconds(16));
+        assert_eq!(
+            rescue.mode(Mode::MainSpeaker),
+            Mode::MainSpeaker,
+            "the last one has worked for a while"
+        );
+        rescue.speaker_stopped(start + seconds(20));
+        assert_eq!(rescue.mode(Mode::MainSpeaker), Mode::EveryVoice);
+        assert_eq!(rescue.mode(Mode::EveryVoice), Mode::EveryVoice);
     }
 
     #[test]
