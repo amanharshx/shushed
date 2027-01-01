@@ -1,5 +1,5 @@
 # Every push to main and every pull request: formatted, no clippy warnings, tests pass.
-# The tests run real sound through Apple's voice isolation and the speaker model. They need no audio device.
+# The tests run real sound through Apple's voice isolation and both networks. They need no audio device.
 name: ci
 
 on:

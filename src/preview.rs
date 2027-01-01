@@ -8,7 +8,7 @@ use objc2::rc::Retained;
 use objc2_app_kit::*;
 use objc2_foundation::{NSDictionary, NSObject, NSString};
 
-use crate::engine::{AnyError, Mode, Pipeline, Shared};
+use crate::engine::{AnyError, Mode, Networks, Pipeline, Shared};
 use crate::window::{Dashboard, Phase, Row, State};
 
 pub fn run(clip: &Path, folder: &Path) -> Result<(), AnyError> {
@@ -116,7 +116,7 @@ pub fn run(clip: &Path, folder: &Path) -> Result<(), AnyError> {
 fn heard(clip: &Path) -> Result<Arc<Shared>, AnyError> {
     let (mut sound, rate) = crate::read(clip)?;
     let shared = Arc::new(Shared::default());
-    let mut pipeline = Pipeline::new(f64::from(rate), 512, None, shared.clone())?;
+    let mut pipeline = Pipeline::new(f64::from(rate), 512, Networks::default(), shared.clone())?;
     sound
         .chunks_mut(512)
         .for_each(|block| pipeline.process(block));

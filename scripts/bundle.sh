@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 if [[ "$(sysctl -n hw.optional.arm64 2>/dev/null)" != 1 ]]; then
-  echo "This needs a Mac with Apple silicon, an M1 or later. The speaker model's library does not exist for Intel."
+  echo "This needs a Mac with Apple silicon, an M1 or later. The library of the networks does not exist for Intel."
   exit 1
 fi
 if ! command -v cargo >/dev/null; then
@@ -16,7 +16,7 @@ if pgrep -f "$PWD/target/Shushed.app/Contents/MacOS/" >/dev/null; then
   exit 1
 fi
 if ! shasum -a 256 -c --status scripts/models.sha256 2>/dev/null; then
-  echo "Downloading the speaker model (32 MB)."
+  echo "Downloading the voice network and the speaker model (43 MB)."
   ./scripts/fetch-models.sh
 fi
 cargo build --release
@@ -25,7 +25,7 @@ app="target/Shushed.app"
 rm -rf "target/Shushed.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/models"
 cp target/release/shushed "$app/Contents/MacOS/"
-cp models/{enroll.onnx,chunk_int8.onnx,LICENSE,NOTICE} "$app/Contents/Resources/models/"
+cp models/{dpdfnet2_48khz_hr.onnx,enroll.onnx,chunk_int8.onnx,LICENSE,NOTICE} "$app/Contents/Resources/models/"
 cp scripts/Info.plist "$app/Contents/Info.plist"
 python3 scripts/licenses.py "$app/Contents/Resources/Licenses.txt"
 cp assets/compiled/Assets.car assets/compiled/AppIcon.icns assets/Credits.rtf "$app/Contents/Resources/"

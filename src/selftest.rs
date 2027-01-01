@@ -11,10 +11,9 @@ use std::sync::{Arc, Mutex};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use crate::engine::{AnyError, Engine, Mode};
+use crate::engine::{AnyError, Engine, Networks};
 use crate::hal::{self, Aggregate, Playback, Source, Tap};
 use crate::permission::{self, Permission};
-use crate::speaker::Model;
 
 /// Stops `afplay` however the test ends.
 struct Player(std::process::Child);
@@ -29,9 +28,8 @@ impl Drop for Player {
 pub fn run(
     clip: &Path,
     folder: &Path,
-    mode: Mode,
-    block: f64,
-    models: &Path,
+    networks: Networks,
+    block: Option<f64>,
 ) -> Result<(), AnyError> {
     println!("permission: {:?}", permission::check());
     let permission = permission::request();
@@ -39,10 +37,6 @@ pub fn run(
     if permission == Permission::Denied {
         return Err("macOS does not let this app hear other apps".into());
     }
-    let model = match mode {
-        Mode::EveryVoice => None,
-        Mode::MainSpeaker => Some(Model::load(models)?),
-    };
     let wav = hound::WavReader::open(clip)?;
     let seconds = f64::from(wav.duration()) / f64::from(wav.spec().sample_rate);
     let player = Player(Command::new("/usr/bin/afplay").arg(clip).spawn()?);
@@ -89,7 +83,7 @@ pub fn run(
     )?;
 
     // Never other apps: anyone could start this test and read the recording.
-    let engine = Engine::start(model, Source::Only(&[playing]), block)?;
+    let engine = Engine::start(networks, Source::Only(&[playing]), block)?;
     println!(
         "rate {rate}, callback of {} samples ({:.1} ms)",
         engine.block,
@@ -124,6 +118,15 @@ pub fn run(
         shared.overruns.load(Relaxed),
         shared.longest.load(Relaxed) as f64 / 1e3,
     );
+    let answers = shared.answers.load(Relaxed);
+    if answers > 0 {
+        println!(
+            "{answers} answers of the voice network, {} late, {:.2} ms each, longest {:.2} ms",
+            shared.late_answers.load(Relaxed),
+            shared.answering.load(Relaxed) as f64 / answers as f64 / 1e3,
+            shared.longest_answer.load(Relaxed) as f64 / 1e3,
+        );
+    }
     let tracks = recorded.lock().map_err(|_| "the recorder failed")?;
     if let Some(samples) = shift(&tracks[0], &tracks[1], rate as usize) {
         println!(

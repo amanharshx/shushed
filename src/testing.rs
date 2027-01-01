@@ -1,7 +1,38 @@
-//! Sounds for the tests.
+//! What several tests need: sounds, and a count of what a thread allocates.
 
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
+
+struct Counting;
+
+#[global_allocator]
+static ALLOCATOR: Counting = Counting;
+
+thread_local! {
+    static CALLS: Cell<usize> = const { Cell::new(0) };
+}
+
+// SAFETY: every call goes on to the system's allocator as it is.
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        CALLS.set(CALLS.get() + 1);
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, memory: *mut u8, layout: Layout) {
+        CALLS.set(CALLS.get() + 1);
+        unsafe { System.dealloc(memory, layout) }
+    }
+}
+
+/// How often `work` takes memory or gives it back on this thread. On the audio thread either can take too long.
+pub fn allocations(work: impl FnOnce()) -> usize {
+    let before = CALLS.get();
+    work();
+    CALLS.get() - before
+}
 
 /// Music-like sound: a chord that is not a voice, so the filter takes most of it out.
 pub fn chord(samples: usize) -> Vec<f32> {

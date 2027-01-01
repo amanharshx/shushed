@@ -22,7 +22,7 @@ The filter only gets the audio permission when it runs as an app, so `cargo run`
 ```bash
 cargo fmt --check
 cargo clippy --locked --all-targets --release -- -D warnings
-cargo test --locked --release           # needs the speaker model, which bundle.sh downloads
+cargo test --locked --release           # needs the networks, which bundle.sh downloads
 python3 scripts/licenses.py /dev/null   # if you added or updated a package
 ```
 
@@ -43,6 +43,7 @@ These rules keep the app what it is:
 | `src/hal.rs` | Core Audio: taps, the private device, the callback |
 | `src/engine.rs` | One running filter, from the tap to the speakers |
 | `src/isolate.rs` | Apple's voice isolation |
+| `src/dpdf.rs`, `src/network.rs` | DPDFNet, the network that takes music out, and when Apple's filter plays instead |
 | `src/speaker.rs`, `src/attunz.rs` | Main Speaker: who is talking, and the model that follows them |
 | `src/controller.rs` | Starts, stops and replaces filters without a gap |
 | `src/app.rs`, `src/window.rs`, `src/scope.rs` | The app, its window, and the moving picture |

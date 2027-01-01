@@ -1,7 +1,7 @@
 //! The live path: what apps are playing, the voice in it, the speakers. All in one audio callback.
 
 use std::collections::VecDeque;
-use std::ffi::c_void;
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{
     AtomicBool, AtomicU32, AtomicU64, AtomicUsize,
@@ -12,8 +12,11 @@ use std::time::{Duration, Instant};
 
 use rtrb::{Consumer, Producer, RingBuffer};
 
+use crate::dpdf::{self, Network};
 use crate::hal::{self, Aggregate, Playback, Source, Tap};
 use crate::isolate::Isolator;
+use crate::network::NetworkThread;
+use crate::realtime::run_like_audio;
 use crate::speaker::{self, Model, SpeakerLock};
 
 pub type AnyError = Box<dyn std::error::Error + Send + Sync>;
@@ -22,6 +25,31 @@ pub type AnyError = Box<dyn std::error::Error + Send + Sync>;
 pub enum Mode {
     EveryVoice,
     MainSpeaker,
+}
+
+/// The networks a filter works with. Without any it plays what Apple's filter makes of the sound.
+#[derive(Default)]
+pub struct Networks {
+    /// Takes more music out than Apple's filter. It only works at `dpdf::RATE`.
+    pub voice: Option<Network>,
+    /// Takes everybody out but the main speaker.
+    pub speaker: Option<Model>,
+}
+
+impl Networks {
+    /// Those that `mode` needs.
+    pub fn load(mode: Mode, folder: &Path) -> Result<Self, AnyError> {
+        let (mut voice, mut speaker) = (None, None);
+        match mode {
+            Mode::EveryVoice => voice = Some(Network::load(folder)?),
+            Mode::MainSpeaker => speaker = Some(Model::load(folder)?),
+        }
+        Ok(Self { voice, speaker })
+    }
+
+    pub fn are_none(&self) -> bool {
+        self.voice.is_none() && self.speaker.is_none()
+    }
 }
 
 /// Loudness of 10 ms of sound, as the mean square of its samples.
@@ -73,7 +101,7 @@ impl Levels {
     }
 }
 
-/// What the audio thread, the speaker model's thread and the window tell each other.
+/// What the audio thread, the threads of the networks and the window tell each other.
 #[derive(Default)]
 pub struct Shared {
     pub levels: Levels,
@@ -87,7 +115,8 @@ pub struct Shared {
     pub paused: AtomicBool,
     /// The speaker model has stopped, so every voice plays from now on.
     pub broken: AtomicBool,
-    stop: AtomicBool,
+    /// Ends the threads of the networks.
+    pub stop: AtomicBool,
     /// Whether the listener hears this filter. It starts without.
     pub audible: AtomicBool,
     /// Samples of digital silence in a row, up to now. Starts again when the callback has been paused.
@@ -102,6 +131,12 @@ pub struct Shared {
     pub longest: AtomicU64,
     /// Samples for which the speaker model was late, so every voice was played.
     pub late: AtomicU64,
+    /// Answers of the voice network so far, the time they took in all, and the longest, in microseconds.
+    pub answers: AtomicU64,
+    pub answering: AtomicU64,
+    pub longest_answer: AtomicU64,
+    /// Those that were late. Apple's filter covered for them.
+    pub late_answers: AtomicU64,
     /// Blocks in a row, up to now, that the voice filter refused. They are silent.
     pub failures: AtomicU64,
 }
@@ -110,8 +145,11 @@ pub struct Shared {
 pub struct Pipeline {
     isolator: Isolator,
     scratch: Vec<f32>,
+    network: Option<NetworkThread>,
     speaker: Option<SpeakerThread>,
     rate: usize,
+    /// Samples of silence in a row after which the filters rest.
+    rest: usize,
     /// Mean square of the sound over the last 0.1 s.
     power: f32,
     /// Everything that played, held back until its voice is ready, so that the two can be mixed and compared.
@@ -139,24 +177,39 @@ impl Shared {
 }
 
 impl Pipeline {
-    /// `block` is the callback size the speaker model has to keep up with.
+    /// `block` is the callback size the networks have to keep up with.
     pub fn new(
         rate: f64,
         block: usize,
-        model: Option<Model>,
+        networks: Networks,
         shared: Arc<Shared>,
     ) -> Result<Self, AnyError> {
         let isolator = Isolator::new(rate)?;
         let rate = rate as usize;
-        let speaker = model
+        let network = networks
+            .voice
+            .filter(|_| rate == dpdf::RATE)
+            .map(|mut network| {
+                let time = network.time;
+                let answer = move |sound: &_, answer: &mut _| network.push(sound, answer).is_ok();
+                NetworkThread::start(answer, time, block, isolator.delay, shared.clone())
+            })
+            .transpose()?;
+        let speaker = networks
+            .speaker
             .map(|model| {
                 SpeakerThread::start(SpeakerLock::new(model, rate), rate, block, shared.clone())
             })
             .transpose()?;
-        let delay = isolator.delay + speaker.as_ref().map_or(0, |s| s.every.len());
+        let delay = network.as_ref().map_or(isolator.delay, |n| n.delay)
+            + speaker.as_ref().map_or(0, |s| s.every.len());
         Ok(Self {
             isolator,
             scratch: vec![0.0; Isolator::MAX_FRAMES],
+            // Everything still in the filters comes out within a second. The voice network has to go on listening for ten, or
+            // it takes the next voice for noise.
+            rest: if network.is_some() { 10 * rate } else { rate },
+            network,
             speaker,
             rate,
             power: 0.0,
@@ -174,6 +227,14 @@ impl Pipeline {
         })
     }
 
+    /// For a file, which can wait for every answer of the voice network.
+    pub fn patient(mut self) -> Self {
+        if let Some(network) = &mut self.network {
+            network.patient = true;
+        }
+        self
+    }
+
     pub fn process(&mut self, sound: &mut [f32]) {
         for block in sound.chunks_mut(Isolator::MAX_FRAMES) {
             // One broken sample from an app would stay in the averages and in the speaker model.
@@ -187,14 +248,13 @@ impl Pipeline {
                 0
             };
             self.shared.silence.store(silent as u64, Relaxed);
-            if silent >= self.rate {
-                // Nothing is playing. Everything still in the models has come out by now, so they can rest.
-                if was_silent < self.rate {
-                    // The next video may have another speaker, and another volume.
-                    self.shared.paused.store(true, Relaxed);
-                    self.shared.loudness.store(0, Relaxed);
-                    self.power = 0.0;
-                }
+            if silent >= self.rate && was_silent < self.rate {
+                // Nothing is playing. The next video may have another speaker, and another volume.
+                self.shared.paused.store(true, Relaxed);
+                self.shared.loudness.store(0, Relaxed);
+                self.power = 0.0;
+            }
+            if silent >= self.rest {
                 block.iter().for_each(|_| self.note(0.0, 0.0));
                 continue;
             }
@@ -206,12 +266,17 @@ impl Pipeline {
                 .loudness
                 .store(self.power.max(fading).to_bits(), Relaxed);
             self.incoming[..block.len()].copy_from_slice(block);
-            if self.isolator.process(block, &mut self.scratch).is_ok() {
+            if silent >= self.rate {
+                // Only silence can come out of Apple's filter now, and the more of it goes in, the later it notices a voice.
+            } else if self.isolator.process(block, &mut self.scratch).is_ok() {
                 self.shared.failures.store(0, Relaxed);
             } else {
                 // It still holds the original sound, and nobody asked for that.
                 block.fill(0.0);
                 self.shared.failures.fetch_add(1, Relaxed);
+            }
+            if let Some(network) = &mut self.network {
+                network.process(&self.incoming[..block.len()], block);
             }
             if let Some(speaker) = &mut self.speaker {
                 speaker.process(block);
@@ -280,7 +345,8 @@ impl SpeakerThread {
         let worker = thread::Builder::new()
             .name("speaker".into())
             .spawn(move || {
-                run_like_audio();
+                // One answer every 16 ms.
+                run_like_audio(0.016, 0.008, MODEL_TIME);
                 let (mut heard, mut answer) =
                     (Vec::with_capacity(4 * rate), Vec::with_capacity(4 * rate));
                 while !state.stop.load(Relaxed) {
@@ -363,30 +429,12 @@ impl Drop for SpeakerThread {
     }
 }
 
-/// Gives this thread the scheduling macOS gives audio threads, for one answer of the speaker model every 16 ms.
-fn run_like_audio() {
-    unsafe extern "C" {
-        fn mach_timebase_info(info: *mut [u32; 2]) -> i32;
-        fn pthread_self() -> *mut c_void;
-        fn pthread_mach_thread_np(thread: *mut c_void) -> u32;
-        fn thread_policy_set(thread: u32, flavor: u32, policy: *const u32, count: u32) -> i32;
-    }
-    const TIME_CONSTRAINT: u32 = 2;
-    let mut ticks = [1u32; 2];
-    // SAFETY: plain calls on this thread, with the layouts <mach/thread_policy.h> documents.
-    unsafe {
-        mach_timebase_info(&mut ticks);
-        let of = |seconds: f64| (seconds * 1e9 * f64::from(ticks[1]) / f64::from(ticks[0])) as u32;
-        // How often, how much work, how soon it must be done, and whether it may be interrupted.
-        let policy = [of(0.016), of(0.008), of(MODEL_TIME), 1];
-        let this = pthread_mach_thread_np(pthread_self());
-        thread_policy_set(this, TIME_CONSTRAINT, policy.as_ptr(), 4);
-    }
-}
-
 /// Length of one callback, in seconds. macOS adds about two of these to the delay. The voice filter needs 1.2 ms of it
 /// at worst.
-pub const BLOCK: f64 = 128.0 / 48_000.0;
+const BLOCK: f64 = 128.0 / 48_000.0;
+/// The same with the voice network. Four callbacks make exactly one of its answers, so no sample waits for the next one. That
+/// saves 2.5 ms.
+const NETWORK_BLOCK: f64 = 120.0 / 48_000.0;
 
 /// Time the speaker model gets for each answer, in seconds. With two people it usually needs 4 ms and now and then 7,
 /// because the processor does not run at full speed for so little work.
@@ -407,9 +455,8 @@ pub struct Engine {
 }
 
 impl Engine {
-    /// With a speaker model it plays only the main speaker, without one every voice. Nothing is heard until
-    /// `Shared::audible` is set.
-    pub fn start(model: Option<Model>, source: Source, block: f64) -> Result<Self, AnyError> {
+    /// Nothing is heard until `Shared::audible` is set. `block` is the length of a callback in seconds, for tests.
+    pub fn start(networks: Networks, source: Source, block: Option<f64>) -> Result<Self, AnyError> {
         let output = hal::default_output()?;
         if output == 0 {
             return Err("there is no sound output".into());
@@ -417,11 +464,13 @@ impl Engine {
         let rate = hal::sample_rate(output)?;
         let tap = Tap::new(source)?;
         let device = Aggregate::new(output, &[&tap])?;
+        let network = networks.voice.is_some() && rate == dpdf::RATE as f64;
+        let block = block.unwrap_or(if network { NETWORK_BLOCK } else { BLOCK });
         // An output that insists on its own size only adds to the delay.
         let _ = device.set_buffer_frames((rate * block).round() as u32);
         let block = device.buffer_frames()? as usize;
         let shared = Arc::new(Shared::default());
-        let mut pipeline = Pipeline::new(rate, block, model, shared.clone())?;
+        let mut pipeline = Pipeline::new(rate, block, networks, shared.clone())?;
         let delay = pipeline.delay;
         let mut voice = vec![0.0f32; block.max(Isolator::MAX_FRAMES)];
         let stats = shared.clone();
@@ -489,12 +538,14 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::chord;
+    use crate::selftest::shift;
+    use crate::testing::{allocations, chord, reading};
 
     fn play(background: f32, seconds: usize) -> (Vec<f32>, Vec<f32>, usize, Arc<Shared>) {
         let shared = Arc::new(Shared::default());
         shared.set_background(background);
-        let mut pipeline = Pipeline::new(48_000.0, 128, None, shared.clone()).unwrap();
+        let mut pipeline =
+            Pipeline::new(48_000.0, 128, Networks::default(), shared.clone()).unwrap();
         let original = chord(seconds * 48_000);
         let mut heard = original.clone();
         heard
@@ -514,9 +565,29 @@ mod tests {
     }
 
     #[test]
+    fn what_the_voice_network_gives_out_is_lined_up_with_the_original() {
+        let original = reading("Daniel", 6, 0.1);
+        for background in [0.0, 1.0] {
+            let shared = Arc::new(Shared::default());
+            shared.set_background(background);
+            let networks = Networks::load(Mode::EveryVoice, Path::new("models")).unwrap();
+            let pipeline = Pipeline::new(48_000.0, 120, networks, shared).unwrap();
+            let (mut pipeline, mut heard) = (pipeline.patient(), original.clone());
+            heard
+                .chunks_mut(120)
+                .for_each(|block| pipeline.process(block));
+            // 30 ms for the network, 7.5 until an answer is needed, and 5 for its thread.
+            assert_eq!(pipeline.delay, 2040);
+            let found = shift(&original, &heard, 48_000);
+            assert_eq!(found, Some(2040), "with {background} of the background");
+        }
+    }
+
+    #[test]
     fn leaving_more_of_the_background_in_does_not_click() {
         let shared = Arc::new(Shared::default());
-        let mut pipeline = Pipeline::new(48_000.0, 128, None, shared.clone()).unwrap();
+        let mut pipeline =
+            Pipeline::new(48_000.0, 128, Networks::default(), shared.clone()).unwrap();
         let original = chord(48_000);
         let mut heard = original.clone();
         for (at, block) in heard.chunks_mut(128).enumerate() {
@@ -540,7 +611,8 @@ mod tests {
     fn a_broken_sample_does_not_stay_in_the_filter() {
         for broken in [f32::NAN, f32::INFINITY, 1e30] {
             let shared = Arc::new(Shared::default());
-            let mut pipeline = Pipeline::new(48_000.0, 512, None, shared.clone()).unwrap();
+            let mut pipeline =
+                Pipeline::new(48_000.0, 512, Networks::default(), shared.clone()).unwrap();
             shared.set_background(1.0);
             let mut sound = chord(48_000);
             sound[20_000] = broken;
@@ -554,9 +626,31 @@ mod tests {
     }
 
     #[test]
+    fn the_audio_thread_never_takes_memory() {
+        let load = |mode| Networks::load(mode, Path::new("models")).unwrap();
+        for networks in [
+            Networks::default(),
+            load(Mode::EveryVoice),
+            load(Mode::MainSpeaker),
+        ] {
+            let shared = Arc::new(Shared::default());
+            let mut pipeline = Pipeline::new(48_000.0, 128, networks, shared).unwrap();
+            // Sound, a pause after which the next video may start, and sound again.
+            let mut sound = [chord(24_000), vec![0.0; 72_000], chord(24_000)].concat();
+            let calls = allocations(|| {
+                sound
+                    .chunks_mut(128)
+                    .for_each(|block| pipeline.process(block))
+            });
+            assert_eq!(calls, 0);
+        }
+    }
+
+    #[test]
     fn a_filter_that_stops_working_plays_nothing_and_says_so() {
         let shared = Arc::new(Shared::default());
-        let mut pipeline = Pipeline::new(48_000.0, 128, None, shared.clone()).unwrap();
+        let mut pipeline =
+            Pipeline::new(48_000.0, 128, Networks::default(), shared.clone()).unwrap();
         pipeline.isolator.stop_working();
         let mut sound = chord(12_800);
         for block in sound.chunks_mut(128) {
@@ -569,7 +663,8 @@ mod tests {
     #[test]
     fn a_second_of_silence_makes_room_for_the_next_video() {
         let shared = Arc::new(Shared::default());
-        let mut pipeline = Pipeline::new(48_000.0, 128, None, shared.clone()).unwrap();
+        let mut pipeline =
+            Pipeline::new(48_000.0, 128, Networks::default(), shared.clone()).unwrap();
         let mut play = |mut sound: Vec<f32>| {
             sound
                 .chunks_mut(128)

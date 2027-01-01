@@ -20,6 +20,7 @@ objc2-foundation = "0.3.2"
 objc2-quartz-core = "0.3.2"
 objc2-service-management = "0.3.2"
 ort = "=2.0.0-rc.15"
+realfft = "3.5"
 rtrb = "0.4"
 
 [profile.release]

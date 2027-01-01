@@ -2,21 +2,26 @@
 //!
 //! shushed    the menu bar app
 //! shushed permission    end with 0 if macOS lets the app hear others. The app asks itself this way, see `permission.rs`
-//! shushed clean <in.wav> <out.wav> [--main-speaker]    filter a file with the same code
+//! shushed clean <in.wav> <out.wav> [--main-speaker | --apple]    filter a file with the same code
 //! shushed preview <clip.wav> <folder>    draw the window in every state to image files
-//! shushed selftest <clip.wav> <folder> [--main-speaker] [--block=512]
+//! shushed selftest <clip.wav> <folder> [--main-speaker | --apple] [--block=512]
 //!               prove the live path and measure its delay. Silent if the clip starts with a second of silence.
 //!               `--block` is in samples at 48 kHz.
+//! `--apple` leaves out DPDFNet, as the app does where the output does not run at 48 kHz.
 
 mod app;
 mod apps;
 mod attunz;
 mod controller;
+mod dpdf;
 mod engine;
 mod hal;
 mod isolate;
+mod network;
+mod onnx;
 mod permission;
 mod preview;
+mod realtime;
 mod resample;
 mod scope;
 mod selftest;
@@ -33,14 +38,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 
-use engine::{AnyError, Mode, Pipeline, Shared};
-use speaker::{Model, SpeakerLock};
+use engine::{AnyError, Mode, Networks, Pipeline, Shared};
+use speaker::SpeakerLock;
 
 const USAGE: &str = "usage: shushed    open the app
        shushed apps
-       shushed clean <in.wav> <out.wav> [--main-speaker]
+       shushed clean <in.wav> <out.wav> [--main-speaker | --apple]
        shushed preview <clip.wav> <folder>
-       shushed selftest <clip.wav> <folder> [--main-speaker] [--block=512]";
+       shushed selftest <clip.wav> <folder> [--main-speaker | --apple] [--block=512]";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -56,22 +61,17 @@ fn main() {
         [] => controller::Controller::start(models())
             .map(app::run)
             .map_err(Into::into),
-        ["clean", input, output] => clean(Path::new(input), Path::new(output), Mode::EveryVoice),
-        ["clean", input, output, "--main-speaker"] => {
-            clean(Path::new(input), Path::new(output), Mode::MainSpeaker)
+        ["clean", input, output, options @ ..] => {
+            networks(options).and_then(|nets| clean(Path::new(input), Path::new(output), nets))
         }
         ["preview", clip, folder] => preview::run(Path::new(clip), Path::new(folder)),
         ["selftest", clip, folder, options @ ..] => {
-            let mode = if options.contains(&"--main-speaker") {
-                Mode::MainSpeaker
-            } else {
-                Mode::EveryVoice
-            };
             let block = options
                 .iter()
                 .find_map(|o| o.strip_prefix("--block=")?.parse::<f64>().ok())
-                .map_or(engine::BLOCK, |frames| frames / 48_000.0);
-            selftest::run(Path::new(clip), Path::new(folder), mode, block, &models())
+                .map(|frames| frames / 48_000.0);
+            networks(options)
+                .and_then(|nets| selftest::run(Path::new(clip), Path::new(folder), nets, block))
         }
         _ => Err(USAGE.into()),
     };
@@ -79,6 +79,20 @@ fn main() {
         eprintln!("{error}");
     }
     leave(i32::from(result.is_err()))
+}
+
+/// The networks that the command line asks for.
+fn networks(options: &[&str]) -> Result<Networks, AnyError> {
+    if options.contains(&"--apple") {
+        return Ok(Networks::default());
+    }
+    let main = options.contains(&"--main-speaker");
+    let mode = if main {
+        Mode::MainSpeaker
+    } else {
+        Mode::EveryVoice
+    };
+    Networks::load(mode, &models())
 }
 
 /// Ends the process at once. A normal exit takes the speaker model's library apart first, and crashes when another thread
@@ -124,24 +138,24 @@ fn read(file: &Path) -> Result<(Vec<f32>, u32), AnyError> {
 }
 
 /// Filters a file with the live path's code. The delay is taken out, so the result lines up with the input.
-fn clean(input: &Path, output: &Path, mode: Mode) -> Result<(), AnyError> {
+fn clean(input: &Path, output: &Path, mut networks: Networks) -> Result<(), AnyError> {
+    // As live, because how far ahead Apple's voice is known depends on it.
+    const BLOCK: usize = 120;
     let (mut sound, sample_rate) = read(input)?;
     let length = sound.len();
     let rate = sample_rate as usize;
 
     let shared = Arc::new(Shared::default());
-    let mut pipeline = Pipeline::new(rate as f64, 512, None, shared.clone())?;
-    // Live, the speaker model runs beside the audio thread. A file can wait for it, so nothing is ever late.
-    let mut lock = match mode {
-        Mode::EveryVoice => None,
-        Mode::MainSpeaker => Some(SpeakerLock::patient(Model::load(&models())?, rate)),
-    };
+    // Live, the networks run beside the audio thread. A file can wait for them, so nothing is ever late.
+    let speaker = networks.speaker.take();
+    let mut lock = speaker.map(|model| SpeakerLock::patient(model, rate));
+    let mut pipeline = Pipeline::new(rate as f64, BLOCK, networks, shared.clone())?.patient();
     let mut voice = Vec::with_capacity(sound.len());
     sound.resize(
         length + pipeline.delay + lock.as_ref().map_or(0, |_| speaker::delay(rate)),
         0.0,
     );
-    for block in sound.chunks_mut(512) {
+    for block in sound.chunks_mut(BLOCK) {
         pipeline.process(block);
         match &mut lock {
             Some(lock) => {

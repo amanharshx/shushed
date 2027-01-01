@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Collects the licenses of everything inside the app: the Rust packages, Rust itself, ONNX Runtime and the speaker model.
+"""Collects the licenses of everything inside the app: the Rust packages, Rust itself, ONNX Runtime and the two networks.
 Most of them ask for their text to come with every copy. `bundle.sh` puts the result in the app, under Licenses in its menu.
 
 usage: licenses.py OUTPUT
@@ -49,6 +49,7 @@ for package in packages():
         texts.setdefault(file.read_text(errors="replace").strip(), []).append(f"{package['name']} {package['version']}")
 for name, owner in (
     ("assets/licenses/rust.txt", "the Rust standard library"),
+    ("models/dpdfnet-LICENSE", "the voice network, DPDFNet2 by Ceva"),
     ("models/LICENSE", "the speaker model, VoxLock Attunz"),
     ("models/NOTICE", "the speaker model, VoxLock Attunz"),
     ("models/onnxruntime-LICENSE", "ONNX Runtime"),

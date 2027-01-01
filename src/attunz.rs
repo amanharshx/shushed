@@ -2,12 +2,11 @@
 
 use std::mem;
 use std::path::Path;
-use std::sync::{Mutex, PoisonError};
 
-use ort::environment::Environment;
-use ort::session::builder::AutoDevicePolicy;
 use ort::session::{Session, SessionOutputs};
 use ort::value::{DynValue, TensorRef};
+
+use crate::onnx;
 
 /// It hears one channel at 16 kHz, in 32 ms windows that start every 16 ms.
 pub const RATE: usize = 16_000;
@@ -43,24 +42,7 @@ impl Step {
 }
 
 fn session(folder: &Path, name: &str) -> Result<Session> {
-    Session::builder(&runtime()?)?
-        .with_intra_threads(1)?
-        .with_inter_threads(1)?
-        // By itself, `ort` hands the models to Core ML. There they take seconds to load instead of 40 ms, answer half as
-        // fast, use several times the power, and the voice sample describes a slightly different voice.
-        .with_auto_device(AutoDevicePolicy::PreferCPU)?
-        .commit_from_file(folder.join(name))
-}
-
-/// ONNX Runtime allows one environment per process, so every model shares it.
-fn runtime() -> Result<Environment> {
-    static RUNTIME: Mutex<Option<Environment>> = Mutex::new(None);
-    let mut shared = RUNTIME.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(runtime) = &*shared {
-        return Ok(runtime.clone());
-    }
-    let runtime = ort::init().with_telemetry(false).build()?;
-    Ok(shared.insert(runtime).clone())
+    onnx::session()?.commit_from_file(folder.join(name))
 }
 
 /// One voice being taken out of live sound.
