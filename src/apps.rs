@@ -77,13 +77,17 @@ pub fn list() -> hal::Result<Vec<App>> {
     Ok(apps)
 }
 
-/// The processes to leave out: this one, or the filter would hear itself, and those that `keep_their_sound`.
+/// The processes to leave out: this one and its other copies, or a filter would hear itself, and those that `keep_their_sound`.
 pub fn left_out(left_alone: &[String]) -> hal::Result<LeftOut> {
     let ourselves = hal::process(std::process::id() as i32)?;
-    let mut others = processes()?;
-    others.retain(|(object, _)| *object != ourselves);
+    let name = hal::bundle_id(ourselves).unwrap_or_default();
+    let (ours, others): (Vec<_>, Vec<_>) = processes()?
+        .into_iter()
+        .partition(|(object, one)| *object == ourselves || !name.is_empty() && one.bundle == name);
     let mut left_out = keep_their_sound(&others, left_alone, hal::is_recording);
-    left_out.processes.push(ourselves);
+    left_out
+        .processes
+        .extend(ours.iter().map(|(object, _)| *object));
     left_out.processes.sort_unstable();
     Ok(left_out)
 }
