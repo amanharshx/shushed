@@ -5,8 +5,10 @@ use std::fmt;
 use std::mem::{self, MaybeUninit};
 use std::ptr::{self, NonNull};
 use std::slice;
-use std::sync::{Mutex, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use objc2::AnyThread;
 use objc2::rc::Retained;
@@ -561,6 +563,25 @@ impl Cycle<'_> {
             }
         }
     }
+}
+
+/// Whether a new tap hears any sound from `source` within half a second. It does not mute anything.
+pub fn is_heard(source: Source) -> Result<bool> {
+    let tap = Tap::without_muting(source)?;
+    let device = Aggregate::new(default_output()?, &[&tap])?;
+    let heard = Arc::new(AtomicBool::new(false));
+    let notes = heard.clone();
+    let callback = Box::new(move |cycle: Cycle| {
+        if cycle.tap(0).iter().any(|sample| *sample != 0.0) {
+            notes.store(true, Relaxed);
+        }
+    });
+    let _listens = Playback::start(vec![tap], device, callback)?;
+    let started = Instant::now();
+    while !heard.load(Relaxed) && started.elapsed() < Duration::from_millis(500) {
+        thread::sleep(Duration::from_millis(10));
+    }
+    Ok(heard.load(Relaxed))
 }
 
 type Callback = Box<dyn FnMut(Cycle) + Send>;

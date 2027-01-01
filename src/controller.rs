@@ -13,7 +13,7 @@ use crate::apps::{self, LeftOut};
 use crate::engine::{self, AnyError, Engine, Mode, Networks, Shared};
 use crate::hal::{self, Source, Watch};
 use crate::permission::{self, Permission};
-use crate::recovery::{Recovery, Rescue, Tries};
+use crate::recovery::{Doubt, Recovery, Rescue, Tries};
 use crate::{dpdf, network};
 
 enum Command {
@@ -178,6 +178,13 @@ impl Controller {
                         nothing_new = false;
                     }
                     Health::Stuck => {}
+                    Health::Deaf { proven }
+                        if proven || recovery.rescue.may_help(Instant::now()) =>
+                    {
+                        now.role = Role::HoldsBack;
+                        nothing_new = false;
+                    }
+                    Health::Deaf { .. } => {}
                     Health::NoSpeakerModel => {
                         now.role = Role::Meanwhile;
                         recovery.rescue.speaker_stopped(Instant::now());
@@ -415,6 +422,8 @@ impl Controller {
             checked: Instant::now(),
             cycles: 0,
             missing: 0,
+            doubt: Doubt::default(),
+            holes: 0,
         });
         Ok(Some(shared))
     }
@@ -528,12 +537,20 @@ struct Running {
     checked: Instant,
     cycles: u64,
     missing: u32,
+    doubt: Doubt,
+    /// Holes in the sound until it was last looked after.
+    holes: u64,
 }
 
 enum Health {
     Good,
     /// Apps play, but the filter no longer gets a callback, for example after the Mac slept.
     Stuck,
+    /// It gets callbacks, but with nothing in them, although a new tap hears something, which is the proof. Or there are holes in the
+    /// sound. On macOS 26 both happen to a tap now and then, and it stays like that.
+    Deaf {
+        proven: bool,
+    },
     /// The voice network gives too many answers too late, or none, and then nothing plays.
     Slow {
         silent: bool,
@@ -554,10 +571,22 @@ impl Running {
         if silent || shared.slowness() >= 1.0 {
             return Health::Slow { silent };
         }
+        let source = Source::EverythingExcept(&self.left_out.processes);
+        if self.doubt.is_due(shared.loudness() > 0.0, Instant::now())
+            && something_plays(&self.left_out.processes)
+            && hal::is_heard(source).unwrap_or(false)
+        {
+            return Health::Deaf { proven: true };
+        }
         if self.checked.elapsed() < Duration::from_millis(1900) {
             return Health::Good;
         }
         self.checked = Instant::now();
+        // In two seconds a few can be real.
+        let before = mem::replace(&mut self.holes, shared.holes.load(Relaxed));
+        if self.holes >= before + 40 {
+            return Health::Deaf { proven: false };
+        }
         // Known already if it only plays until the next one does.
         if shared.broken.load(Relaxed) && self.role != Role::Meanwhile {
             return Health::NoSpeakerModel;

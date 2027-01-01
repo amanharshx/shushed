@@ -143,6 +143,8 @@ pub struct Shared {
     pub unanswered: AtomicU64,
     /// Blocks in a row, up to now, that Apple's filter refused. They are silent, too.
     pub failures: AtomicU64,
+    /// Holes in the sound so far, see `Holes`.
+    pub holes: AtomicU64,
 }
 
 /// Turns blocks of sound into the voice in them, `delay` samples late. Runs on the audio thread.
@@ -154,6 +156,7 @@ pub struct Pipeline {
     rest: usize,
     /// Mean square of the sound over the last 0.1 s.
     power: f32,
+    holes: Holes,
     /// Everything that played, held back until its voice is ready, so that the two can be mixed and compared.
     original: VecDeque<f32>,
     /// The block being processed, as it came in.
@@ -165,6 +168,31 @@ pub struct Pipeline {
     counted: usize,
     pub delay: usize,
     shared: Arc<Shared>,
+}
+
+/// Finds places where loud sound breaks off and goes on a moment later, with nothing but zeros in between. No app plays many of
+/// those, but macOS 26 puts them in when it has lost track of a tap.
+#[derive(Default)]
+struct Holes {
+    zeros: usize,
+    before: f32,
+}
+
+impl Holes {
+    /// How many end in `sound`, which goes on where the last one ended.
+    fn count(&mut self, sound: &[f32]) -> u64 {
+        const LOUD: f32 = 0.001;
+        let mut found = 0;
+        for sample in sound.iter().map(|sample| sample.abs()) {
+            if sample == 0.0 {
+                self.zeros += 1;
+                continue;
+            }
+            found += u64::from(self.zeros >= 8 && self.before > LOUD && sample > LOUD);
+            (self.zeros, self.before) = (0, sample);
+        }
+        found
+    }
 }
 
 /// What takes everything but the voices out.
@@ -234,6 +262,7 @@ impl Pipeline {
             speaker,
             rate,
             power: 0.0,
+            holes: Holes::default(),
             original: {
                 let mut line = VecDeque::with_capacity(delay + 1);
                 line.resize(delay, 0.0);
@@ -262,6 +291,8 @@ impl Pipeline {
             for sample in block.iter_mut() {
                 *sample = if sample.abs() < 100.0 { *sample } else { 0.0 };
             }
+            let holes = self.holes.count(block);
+            self.shared.holes.fetch_add(holes, Relaxed);
             let was_silent = self.shared.silence.load(Relaxed) as usize;
             let silent = if block.iter().all(|s| *s == 0.0) {
                 was_silent + block.len()
@@ -759,6 +790,23 @@ mod tests {
         play(vec![0.0; 128]);
         assert!(shared.paused.load(Relaxed), "a new speaker would be muted");
         assert_eq!(shared.loudness(), 0.0);
+    }
+
+    #[test]
+    fn holes_in_the_sound_are_counted_but_not_the_pauses_between_words() {
+        let mut talk = reading("Daniel", 6, 0.1);
+        // As in a film or a game: nothing at all between the words, and steps of 16 bits.
+        talk.iter_mut()
+            .for_each(|s| *s = (*s * 32_768.0).round() / 32_768.0);
+        assert!(Holes::default().count(&talk) < 6);
+        // What a tap gave on macOS 26: in every block of 240 samples, 34 are missing.
+        for block in talk.chunks_mut(240) {
+            let from = block.len().saturating_sub(34);
+            block[from..].fill(0.0);
+        }
+        let mut holes = Holes::default();
+        let found: u64 = talk.chunks(60).map(|block| holes.count(block)).sum();
+        assert!(found > 300, "only {found} of 1200");
     }
 
     #[test]

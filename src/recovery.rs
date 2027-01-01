@@ -86,6 +86,34 @@ impl Rescue {
     }
 }
 
+/// When to find out whether a filter that hears nothing has gone deaf. A paused video looks just the same, so it is asked less and
+/// less often, until there is a sound again.
+#[derive(Default)]
+pub struct Doubt {
+    last: Option<Instant>,
+    wait: Duration,
+}
+
+impl Doubt {
+    const FIRST: Duration = Duration::from_secs(1);
+    const LONGEST: Duration = Duration::from_secs(60);
+
+    /// `hears` is whether there was a sound within the last second.
+    pub fn is_due(&mut self, hears: bool, now: Instant) -> bool {
+        if hears {
+            *self = Self::default();
+            return false;
+        }
+        let last = *self.last.get_or_insert(now);
+        let due = now >= last + self.wait.max(Self::FIRST);
+        if due {
+            self.last = Some(now);
+            self.wait = (2 * self.wait).clamp(2 * Self::FIRST, Self::LONGEST);
+        }
+        due
+    }
+}
+
 /// How far down `network::PACES` this Mac had to go, because the voice network was too slow.
 ///
 /// It may only have been busy. So the first step gets another try after ten minutes, and then after twice as long each time
@@ -208,6 +236,16 @@ mod tests {
         rescue.speaker_stopped(start + seconds(20));
         assert_eq!(rescue.mode(Mode::MainSpeaker), Mode::EveryVoice);
         assert_eq!(rescue.mode(Mode::EveryVoice), Mode::EveryVoice);
+    }
+
+    #[test]
+    fn a_filter_that_hears_nothing_is_checked_less_and_less_often_until_it_hears_again() {
+        let (mut doubt, start) = (Doubt::default(), Instant::now());
+        for _ in 0..2 {
+            assert!(!doubt.is_due(true, start));
+            let due = (0..200).filter(|second| doubt.is_due(false, start + seconds(*second)));
+            assert_eq!(due.collect::<Vec<_>>(), [1, 3, 7, 15, 31, 63, 123, 183]);
+        }
     }
 
     #[test]

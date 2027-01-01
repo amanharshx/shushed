@@ -193,10 +193,11 @@ fn run_engine(
         shared.delay.load(Relaxed) as f64 / 1e3
     );
     println!(
-        "{} callbacks, {} over time, longest {:.2} ms, locked onto a speaker: {locked}",
+        "{} callbacks, {} over time, longest {:.2} ms, {} holes in what it heard, locked onto a speaker: {locked}",
         shared.cycles.load(Relaxed),
         shared.overruns.load(Relaxed),
         shared.longest.load(Relaxed) as f64 / 1e3,
+        shared.holes.load(Relaxed),
     );
     let answers = shared.answers.load(Relaxed);
     if answers > 0 {
