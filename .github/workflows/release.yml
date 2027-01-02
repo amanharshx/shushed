@@ -1,13 +1,14 @@
 # Builds the app and tries it on Macs that have never seen it. For a tag like v0.2.0 it then offers the app on the tag's
 # GitHub release. Run it by hand to try a branch without publishing anything.
 #
-# The app is signed ad hoc: macOS refuses it at first, and asks for the audio permission once per version. With an Apple
-# Developer membership, these secrets change both (written after Apple's documentation, not tried yet):
-# APPLE_CERTIFICATE: a "Developer ID Application" certificate with its key, as a .p12 file in base64
-# APPLE_CERTIFICATE_PASSWORD: the password of that file
-# APPLE_API_KEY, APPLE_API_KEY_ID, APPLE_API_ISSUER: an App Store Connect key (the .p8 text), its id and its issuer
+# A release is signed with a certificate that was made for Shushed. macOS sees by it that an update is still the same app, and
+# asks for the audio permission only once. Apple does not know the certificate, so macOS still refuses a download at first.
+# A branch is signed ad hoc, and every build of it is a new app to macOS.
+# The key is in the environment "release", which only tags like v0.2.0 can use:
+# SIGNING_CERTIFICATE: the certificate with its key, as a .p12 file in base64
+# SIGNING_PASSWORD: the password of that file
 #
-# Once this repository is public, a release also updates the Homebrew tap. That needs one more secret:
+# A release also updates the Homebrew tap. That needs one more secret:
 # TAP_GITHUB_TOKEN: a GitHub token that may start workflows in amanharshx/homebrew-tap
 name: release
 
@@ -28,9 +29,6 @@ jobs:
     # Built with the SDK of macOS 26, or the app would look like one for an older macOS.
     runs-on: macos-26
     timeout-minutes: 30
-    env:
-      # Only for a release. A branch must not get signed.
-      SIGNED: ${{ github.ref_type == 'tag' && secrets.APPLE_CERTIFICATE != '' }}
     steps:
       - uses: actions/checkout@v7
       - name: Validate release version
@@ -43,32 +41,8 @@ jobs:
             exit 1
           fi
       - run: ./scripts/fetch-models.sh
-      # Before the certificate is there, because other people's build scripts run here.
       - run: cargo test --locked --release && cargo build --locked --release
-      - name: Unlock the certificate
-        if: env.SIGNED == 'true'
-        run: |
-          security create-keychain -p "" release.keychain
-          security unlock-keychain -p "" release.keychain
-          security list-keychains -s release.keychain
-          base64 -d <<< "$CERTIFICATE" > "$RUNNER_TEMP/certificate.p12"
-          security import "$RUNNER_TEMP/certificate.p12" -k release.keychain -P "$PASSWORD" -T /usr/bin/codesign
-          security set-key-partition-list -S apple-tool:,apple: -s -k "" release.keychain > /dev/null
-        env:
-          CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
       - run: ./scripts/bundle.sh
-      - name: Let Apple check it
-        if: env.SIGNED == 'true'
-        run: |
-          ditto -c -k --keepParent "target/Shushed.app" check.zip
-          printf '%s' "$KEY" > "$RUNNER_TEMP/key.p8"
-          xcrun notarytool submit check.zip --wait --key "$RUNNER_TEMP/key.p8" --key-id "$KEY_ID" --issuer "$ISSUER"
-          xcrun stapler staple "target/Shushed.app"
-        env:
-          KEY: ${{ secrets.APPLE_API_KEY }}
-          KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
-          ISSUER: ${{ secrets.APPLE_API_ISSUER }}
       - run: |
           ditto -c -k --keepParent "target/Shushed.app" Shushed.zip
           shasum -a 256 Shushed.zip > Shushed.zip.sha256
@@ -78,8 +52,65 @@ jobs:
           path: Shushed.zip*
           retention-days: 3
 
-  try:
+  # Signs a release. Other people's build scripts ran in the job before, so this job is a separate one. It has the key, and runs
+  # nothing but macOS's own tools and two of GitHub's actions, each at a fixed commit.
+  sign:
     needs: build
+    if: github.ref_type == 'tag'
+    runs-on: macos-26
+    timeout-minutes: 10
+    permissions: {}
+    environment:
+      name: release
+      deployment: false
+    env:
+      # The certificate, and a spare one for the day its key is lost. The spare key has never been on GitHub. When someone allows
+      # the app, macOS remembers both, and it asks again for a release with any other certificate. If the key is ever stolen,
+      # make two new ones: a Mac only forgets the stolen one when it asks again.
+      CERTIFICATE: 6e0d436cb1424b017c9d5a279f15a65861e480f5
+      SPARE: 5501388f2a1a4a3bc1e88cbd484839614b1db7b2
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: app
+      - name: Sign the app
+        run: |
+          shasum -a 256 -c Shushed.zip.sha256
+          ditto -x -k Shushed.zip .
+          rm Shushed.zip Shushed.zip.sha256
+
+          security create-keychain -p "" release.keychain
+          security unlock-keychain -p "" release.keychain
+          security list-keychains -s release.keychain
+          base64 -d <<< "$KEY" > "$RUNNER_TEMP/key.p12"
+          security import "$RUNNER_TEMP/key.p12" -k release.keychain -P "$PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "" release.keychain > /dev/null
+
+          requirement="identifier \"com.amanharshx.shushed\" and (certificate leaf = H\"$CERTIFICATE\" or certificate leaf = H\"$SPARE\")"
+          codesign --force --options runtime --timestamp=none --sign "$CERTIFICATE" -r="designated => $requirement" Shushed.app
+          security delete-keychain release.keychain
+          rm "$RUNNER_TEMP/key.p12"
+
+          codesign --verify --strict -R="$requirement" Shushed.app
+          # macOS keeps this text and compares every update with it.
+          [[ "$(codesign -d -r- Shushed.app 2> /dev/null)" == "designated => $requirement" ]]
+
+          ditto -c -k --keepParent Shushed.app Shushed.zip
+          shasum -a 256 Shushed.zip > Shushed.zip.sha256
+        env:
+          KEY: ${{ secrets.SIGNING_CERTIFICATE }}
+          PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: app
+          path: Shushed.zip*
+          retention-days: 3
+          overwrite: true
+
+  try:
+    needs: [build, sign]
+    # Nothing signs a branch.
+    if: ${{ !cancelled() && needs.build.result == 'success' && (needs.sign.result == 'success' || needs.sign.result == 'skipped') }}
     strategy:
       fail-fast: false
       matrix:
@@ -104,7 +135,7 @@ jobs:
           retention-days: 14
 
   publish:
-    needs: try
+    needs: [sign, try]
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:
