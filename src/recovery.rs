@@ -130,6 +130,8 @@ pub struct Ladder {
     pub step: usize,
     /// Where it begins.
     first: usize,
+    /// How far down this Mac had to go, until it is time to go back.
+    fallen: usize,
     wait: Duration,
     /// When it goes back to the first step, or has gone back the last time.
     back: Option<Instant>,
@@ -141,11 +143,7 @@ impl Ladder {
 
     /// Begins at another step from now on. If this Mac had to go further down, it stays there until it is time.
     pub fn begin_at(&mut self, first: usize) {
-        self.step = if self.step == self.first {
-            first
-        } else {
-            self.step.max(first)
-        };
+        self.step = first.max(self.fallen);
         self.first = first;
     }
 
@@ -157,6 +155,7 @@ impl Ladder {
             self.wait = (2 * before).clamp(Self::FIRST, Self::LONGEST);
         }
         self.step += 1;
+        self.fallen = self.step;
         self.back = Some(now + self.wait);
     }
 
@@ -164,6 +163,7 @@ impl Ladder {
     pub fn look_up(&mut self, now: Instant) {
         if self.back.is_some_and(|back| now >= back) {
             self.step = self.first;
+            self.fallen = 0;
         }
     }
 }
@@ -281,10 +281,13 @@ mod tests {
         assert_eq!(ladder.step, 2);
         ladder.begin_at(0);
         assert_eq!(ladder.step, 0);
-        // The best one is too fast for this Mac, and then it is unplugged.
+        // The best one is too fast for this Mac. To unplug it and to plug it in does not change that.
         ladder.down(now);
         ladder.begin_at(2);
         assert_eq!(ladder.step, 2);
+        ladder.begin_at(0);
+        assert_eq!(ladder.step, 1);
+        ladder.begin_at(2);
         // That is too fast, too. Plugged in, it has to wait for the next try, and after two in a row twice as long.
         ladder.down(now);
         ladder.begin_at(0);

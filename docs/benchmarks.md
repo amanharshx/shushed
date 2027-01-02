@@ -114,7 +114,7 @@ Not every Mac is fast enough for that, and a hot or busy Mac gets slower. So bef
 
 On the M4 an answer takes 2.3 ms in the first setting, and 3 ms when the Mac is hot. None was late in the live runs for this page. When an answer is late, the one before has guessed what comes next, and that plays. When even the fourth setting is too much, Apple's filter works alone. After ten minutes Shushed tries the first setting again.
 
-On battery, Shushed starts with the third setting, because Voices needs less than half the power with it. Then Voices is 49 ms behind and Main Speaker 89 ms.
+On battery, Shushed starts with the third setting, because Voices needs less than half the power with it. Then Voices is 49 ms behind and Main Speaker 89 ms. When you plug the Mac in or unplug it, Voices changes within a second. Main Speaker waits for the next pause, because a new filter has to find the main speaker again.
 
 Apple's filter also works alone when the sound output does not run at 48 kHz. Then Voices is about 45 ms behind and Main Speaker about 86 ms, and more of the music stays.
 

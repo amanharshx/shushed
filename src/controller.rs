@@ -239,13 +239,17 @@ impl Controller {
                 recovery = Recovery::default();
                 continue;
             };
-            // On battery, ten milliseconds are not worth twice the work.
-            let first = if battery::is_in_use() {
-                network::SAVING
-            } else {
-                0
-            };
-            recovery.ladder.begin_at(first);
+            // On battery, ten milliseconds are not worth twice the work. But a new filter would have to get to know the main speaker
+            // again, so that waits for a pause.
+            let follows = running
+                .as_ref()
+                .is_some_and(|now| now.role.follows() && now.engine.shared.locked.load(Relaxed));
+            if !follows {
+                let saves = battery::is_in_use();
+                recovery
+                    .ladder
+                    .begin_at(if saves { network::SAVING } else { 0 });
+            }
             let plan = Plan {
                 mode: recovery.rescue.mode(chosen),
                 step: recovery.ladder.step,
@@ -358,10 +362,13 @@ impl Controller {
         if let (Some(voice), Some(pace)) = (&mut networks.voice, pace) {
             voice.pace = pace;
         }
-        let plays_already = networks.are_none()
-            && running.as_ref().is_some_and(|now| {
-                // One that only holds the apps back has to go, even if the next one is of the same kind.
-                now.plain && now.role != Role::HoldsBack
+        // Without the voice network there is only one setting. And one that only holds the apps back has to go, even if the next one is
+        // of the same kind.
+        let plays_already = networks.voice.is_none()
+            && running.as_ref().is_some_and(|now| match now.role {
+                Role::For(old) => now.simpler && old.mode == plan.mode,
+                Role::Meanwhile => now.plain && networks.are_none(),
+                Role::HoldsBack => false,
             });
         if !plays_already {
             let changed = self.change_engine(networks, left_alone, running, choice)?;
