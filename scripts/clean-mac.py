@@ -2,9 +2,9 @@
 """Tries the finished app the way a new user meets it, on a Mac that has never seen it.
 
 It opens the app, answers macOS's permission prompt, plays a clip in Chrome, uses both modes, changes the sound output,
-restarts macOS's audio service, turns on "Open at login", refuses the permission and gives it later, and quits at many
-moments. Then the self-test measures what the app does to the clip. It stops at the first thing that goes wrong. Pictures and
-measurements go to clean-mac/.
+restarts macOS's audio service, turns on "Open at login", refuses the permission and gives it later, quits at many moments,
+and installs this app over the last release. Then the self-test measures what the app does to the clip. It stops at the first
+thing that goes wrong. Pictures and measurements go to clean-mac/.
 
 For GitHub's machines only, because it allows itself things that a person should decide.
 
@@ -31,6 +31,8 @@ OUT = Path("clean-mac").resolve()
 OUT.mkdir(exist_ok=True)
 RATE = 48_000
 SOUND = ctypes.CDLL("/System/Library/Frameworks/CoreAudio.framework/CoreAudio")
+LAST = "https://github.com/amanharshx/shushed/releases/latest/download/Shushed.zip"
+PROMPT = 'process "UserNotificationCenter"'
 SAID = (
     "Good evening, and welcome back to the programme. Tonight we are talking about the old harbour, and about the people "
     "who still live beside it. [[slnc 2500]] My grandfather built boats there for almost forty years. He used to say that "
@@ -93,6 +95,20 @@ def open_copy(what, app, instead_of):
     run("open", "-n", app)
     wait_for(what, lambda: not run("pgrep", "-f", instead_of / "Contents/MacOS")
              and "Open at login" in on_screen("get name of every checkbox of window 1"))
+
+
+def started():
+    return any(state in texts() for state in ("Ready", "Voices only", "Finding the main speaker", "Main speaker only"))
+
+
+def first_start(whose):
+    """Opens an app that macOS does not know yet, and allows it to hear others."""
+    run("open", APP)
+    wait_for(f"first window of {whose}", lambda: "Continue" in on_screen("get name of every button of window 1"))
+    on_screen('click button "Continue" of window 1')
+    wait_for(f"permission prompt for {whose}", lambda: "Allow" in on_screen("get name of every button of window 1", PROMPT))
+    on_screen('click button "Allow" of window 1', PROMPT)
+    wait_for(f"{whose} is ready", started)
 
 
 def set_permission(allowed):
@@ -177,13 +193,7 @@ for less in ("reduceMotion", "reduceTransparency"):
     run("defaults", "write", "com.apple.universalaccess", less, "-bool", "false")
 voice = make_clip()
 
-run("open", APP)
-wait_for("first window", lambda: "Continue" in on_screen("get name of every button of window 1"))
-on_screen('click button "Continue" of window 1')
-prompt = 'process "UserNotificationCenter"'
-wait_for("permission prompt", lambda: "Allow" in on_screen("get name of every button of window 1", prompt))
-on_screen('click button "Allow" of window 1', prompt)
-wait_for("ready", lambda: "Ready" in texts())
+first_start("a new app")
 on_screen('set value of attribute "AXMinimized" of window 1 to true')
 time.sleep(1)
 run("open", APP)
@@ -246,10 +256,9 @@ run("tccutil", "reset", "AudioCapture", "com.amanharshx.shushed")
 run("open", APP)
 wait_for("first window again", lambda: "Continue" in on_screen("get name of every button of window 1"))
 on_screen('click button "Continue" of window 1')
-wait_for("permission prompt again", lambda: "Allow" in on_screen("get name of every button of window 1", prompt))
-on_screen('click (first button of window 1 whose name starts with "Don")', prompt)
+wait_for("permission prompt again", lambda: "Allow" in on_screen("get name of every button of window 1", PROMPT))
+on_screen('click (first button of window 1 whose name starts with "Don")', PROMPT)
 wait_for("refused", lambda: "hear your apps" in texts())
-started = lambda: any(state in texts() for state in ("Ready", "Voices only", "Finding the main speaker", "Main speaker only"))
 set_permission(True)
 wait_for("starts by itself once allowed", started)
 time.sleep(3)  # Main Speaker begins with the filter of Voices. Until it has its own, choosing Voices changes nothing.
@@ -265,6 +274,26 @@ for moment in (0.3, 0.6, 0.9, 1.2, 1.5):
     run("open", APP)
     time.sleep(moment)
     quit_app(f"quits after {moment} s")
+
+# An update. This app takes the place of the last release, which already has the permission. macOS keeps the permission if this
+# app fits the requirement that it stored for the last one.
+this = OUT / "this" / APP.name
+this.parent.mkdir()
+APP.rename(this)
+run("curl", "-sSfLo", OUT / "last.zip", LAST, seconds=120)
+run("ditto", "-x", "-k", OUT / "last.zip", APP.parent)
+run("tccutil", "reset", "AudioCapture", "com.amanharshx.shushed")
+first_start("the last release")
+quit_app("the last release quits")
+requirement = run("codesign", "-d", "-r-", APP).split("designated => ")[1]
+shutil.rmtree(APP)
+this.rename(APP)
+if subprocess.run(["codesign", "--verify", f"-R={requirement}", APP]).returncode == 0:
+    run("open", APP)
+    wait_for("an update that keeps the permission", started)
+else:
+    first_start("an update that macOS takes for another app")
+quit_app("the update quits")
 
 # How fast this Mac is, with the best setting and with the third. It may be too slow for the best one.
 for pace in (0, 2):
