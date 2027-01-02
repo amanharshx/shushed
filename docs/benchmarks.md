@@ -133,7 +133,7 @@ On the M4, Voices takes 20% of one processor core and Main Speaker 63%.
 
 Before each release, [`scripts/clean-mac.py`](../scripts/clean-mac.py) tests the finished app on GitHub's virtual Macs with macOS 15, 26 and 27. It answers the permission prompt, plays a clip in Chrome, uses both modes, changes the sound output, quits the app at many moments, installs it over the last release, and measures what the app makes of a clip. There, Shushed switches to a new sound output within about a second and recovers when macOS restarts its audio service.
 
-An answer of DPDFNet8 takes 3.5 to 5.3 ms in the first setting on those virtual M1 Macs, and 2.2 to 3 ms in the third. So Shushed uses the third or the fourth setting there.
+An answer of DPDFNet8 takes 3.4 to 5.9 ms in the first setting on those virtual M1 Macs, and 2.2 to 3.1 ms in the third. So Shushed uses the third or the fourth setting there.
 
 macOS 26 has a fault. Now and then, an app that listens to others suddenly gets nothing but silence. On the virtual Mac that happens within a minute or two, and others [have seen it on real Macs](https://developer.apple.com/forums/thread/825780). Shushed notices it and starts a new filter. In the test, the voice was damaged for about three seconds and then gone for three more. On macOS 27 it has not happened.
 
