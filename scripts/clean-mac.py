@@ -157,7 +157,8 @@ def make_clip():
 
 
 def self_test(name, voice, *options):
-    """How much quieter the music gets in the pauses, and how much louder the voice, both in dB. Nothing if the recorder went deaf."""
+    """How much quieter the music gets in the pauses, and how much louder the voice, both in dB. Nothing if the recorder went deaf too
+    soon, or if the app fell silent."""
     folder = OUT / name
     folder.mkdir()
     run("open", "-n", "-W", APP, "--stdout", folder / "log.txt", "--stderr", folder / "errors.txt", "--args",
@@ -165,19 +166,27 @@ def self_test(name, voice, *options):
     print((folder / "log.txt").read_text() + (folder / "errors.txt").read_text())
     # Of every tenth of a second, before and after the filter.
     levels = [[float(level) for level in line.split()] for line in (folder / "levels.txt").read_text().splitlines()]
-    # macOS 26 sometimes gives a tap nothing but silence, also one of the two that record here.
+    # macOS 26 sometimes gives a tap nothing but silence from some moment on, also one of the two that record here. What they heard
+    # before that still counts.
     last = [max((i for i, pair in enumerate(levels) if pair[which] > -60), default=0) for which in (0, 1)]
-    if last[0] < len(levels) - 30 or last[1] < len(levels) - 60 and "a new tap hears the app: true" in (folder / "log.txt").read_text():
-        print(f"{name}: the recorder went deaf", flush=True)
+    log = (folder / "log.txt").read_text()
+    deaf = last[0] < len(levels) - 30 or last[1] < len(levels) - 60 and "a new tap hears the app: true" in log
+    # The app itself needs about six seconds to recover from the same.
+    if "a new tap hears the app: false" in log and last[1] < len(levels) - 80:
+        print(f"{name}: the app fell silent", flush=True)
         return None
     # The music begins one second into the clip.
-    start = next(i for i, (before, _) in enumerate(levels) if before > -60) - 10
+    start = next((i for i, (before, _) in enumerate(levels) if before > -60), 0) - 10
+    heard = min(last) - start if deaf else len(levels)
     tenth = RATE // 10
     said = [loudness(voice[i : i + tenth]) for i in range(0, len(voice), tenth)]
     # Where nobody has talked for half a second and nobody will for as long.
-    pauses = [i for i in range(15, len(said) - 15) if max(said[i - 5 : i + 6]) < -70]
-    talking = [i for i in range(len(said)) if said[i] >= -70]
-    if len(pauses) < 20 or len(talking) < 80:
+    pauses = [i for i in range(15, len(said) - 15) if max(said[i - 5 : i + 6]) < -70 and i < heard]
+    talking = [i for i in range(len(said)) if said[i] >= -70 and i < heard]
+    if deaf and (len(pauses) < 20 or len(talking) < 30):
+        print(f"{name}: the recorder went deaf", flush=True)
+        return None
+    if len(pauses) < 20 or len(talking) < 30:
         fail(f"the clip has {len(pauses)} tenths of a second of pauses and {len(talking)} of talking")
     together = lambda levels: 10 * math.log10(sum(10 ** (level / 10) for level in levels) / len(levels))
     before, after = ([levels[start + i][which] for i in pauses] for which in (0, 1))
