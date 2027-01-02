@@ -19,6 +19,8 @@ If someone stole one of the two keys, a program of theirs that already runs on y
 tccutil reset AudioCapture com.amanharshx.shushed
 ```
 
+Do not allow Shushed again before you have the new version.
+
 This command checks that the app on your Mac was signed with one of the two certificates:
 
 ```bash
