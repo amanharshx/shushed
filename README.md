@@ -109,7 +109,7 @@ For the first 3 to 6 seconds of speech you hear everyone. After that you hear th
 
 </div>
 
-The music and voice numbers are medians of 12 clips in the Voices mode, with music as loud as the voice, compressed like a video on the web. Viewers notice late sound from about 125 ms. Voices needs 38 MB of memory and about 2 W of power. Main Speaker needs 153 MB and about 2.5 W.
+The music and voice numbers are medians of 12 clips in the Voices mode, with music as loud as the voice, compressed like a video on the web. Viewers notice late sound from about 125 ms. Voices needs 38 MB of memory and about 2 W of power, or about 0.8 W on battery. Main Speaker needs 153 MB and about 2.5 W.
 
 [The full measurements](docs/benchmarks.md) cover noise, conversations and singing, and show how to repeat them.
 
