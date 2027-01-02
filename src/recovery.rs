@@ -128,6 +128,8 @@ impl Doubt {
 pub struct Ladder {
     /// The place in the list. Behind its end there is no voice network, and Apple's filter plays alone.
     pub step: usize,
+    /// Where it begins.
+    first: usize,
     wait: Duration,
     /// When it goes back to the first step, or has gone back the last time.
     back: Option<Instant>,
@@ -137,9 +139,19 @@ impl Ladder {
     const FIRST: Duration = Duration::from_mins(10);
     const LONGEST: Duration = Duration::from_hours(6);
 
+    /// Begins at another step from now on. If this Mac had to go further down, it stays there until it is time.
+    pub fn begin_at(&mut self, first: usize) {
+        self.step = if self.step == self.first {
+            first
+        } else {
+            self.step.max(first)
+        };
+        self.first = first;
+    }
+
     /// This step is too fast for the Mac.
     pub fn down(&mut self, now: Instant) {
-        if self.step == 0 {
+        if self.step == self.first {
             let lasted = self.back.is_none_or(|back| now > back + self.wait);
             let before = if lasted { Duration::ZERO } else { self.wait };
             self.wait = (2 * before).clamp(Self::FIRST, Self::LONGEST);
@@ -151,7 +163,7 @@ impl Ladder {
     /// Goes back to the first step when it is time.
     pub fn look_up(&mut self, now: Instant) {
         if self.back.is_some_and(|back| now >= back) {
-            self.step = 0;
+            self.step = self.first;
         }
     }
 }
@@ -260,6 +272,26 @@ mod tests {
         let last = 400 * 199 + 400;
         assert!((0..60).all(|second| !doubt.is_due(false, last, start + seconds(second))));
         assert_eq!(checks(&mut doubt), expected);
+    }
+
+    #[test]
+    fn on_battery_it_begins_further_down_and_at_the_top_again_when_plugged_in() {
+        let (mut ladder, now) = (Ladder::default(), Instant::now());
+        ladder.begin_at(2);
+        assert_eq!(ladder.step, 2);
+        ladder.begin_at(0);
+        assert_eq!(ladder.step, 0);
+        // The best one is too fast for this Mac, and then it is unplugged.
+        ladder.down(now);
+        ladder.begin_at(2);
+        assert_eq!(ladder.step, 2);
+        // That is too fast, too. Plugged in, it has to wait for the next try, and after two in a row twice as long.
+        ladder.down(now);
+        ladder.begin_at(0);
+        ladder.look_up(now + Duration::from_mins(19));
+        assert_eq!(ladder.step, 3);
+        ladder.look_up(now + Duration::from_mins(20));
+        assert_eq!(ladder.step, 0);
     }
 
     #[test]

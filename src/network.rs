@@ -29,6 +29,10 @@ pub const PACES: [Pace; 4] = [
     Pace::new(2, 7.5),
 ];
 
+/// The first of them with half the work. On battery the app begins here: Voices needs less than half the power then.
+pub const SAVING: usize = 2;
+const _: () = assert!(PACES[SAVING].later == 2 && PACES[SAVING - 1].later == 1);
+
 impl Pace {
     const fn new(later: usize, milliseconds: f64) -> Self {
         let time = (milliseconds * RATE as f64 / 1000.0) as usize;

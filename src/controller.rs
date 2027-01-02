@@ -14,7 +14,7 @@ use crate::engine::{self, AnyError, Engine, Holes, Mode, Networks, Shared};
 use crate::hal::{self, Source, Watch};
 use crate::permission::{self, Permission};
 use crate::recovery::{Doubt, Recovery, Rescue, Tries};
-use crate::{dpdf, network};
+use crate::{battery, dpdf, network};
 
 enum Command {
     /// The mode to run in, or `None` for off.
@@ -239,6 +239,13 @@ impl Controller {
                 recovery = Recovery::default();
                 continue;
             };
+            // On battery, ten milliseconds are not worth twice the work.
+            let first = if battery::is_in_use() {
+                network::SAVING
+            } else {
+                0
+            };
+            recovery.ladder.begin_at(first);
             let plan = Plan {
                 mode: recovery.rescue.mode(chosen),
                 step: recovery.ladder.step,

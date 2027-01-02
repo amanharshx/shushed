@@ -114,6 +114,8 @@ Not every Mac is fast enough for that, and a hot or busy Mac gets slower. So bef
 
 On the M4 an answer takes 2.3 ms in the first setting, and 3 ms when the Mac is hot. None was late in the live runs for this page. When an answer is late, the one before has guessed what comes next, and that plays. When even the fourth setting is too much, Apple's filter works alone. After ten minutes Shushed tries the first setting again.
 
+On battery, Shushed starts with the third setting, because Voices needs less than half the power with it. Then Voices is 49 ms behind and Main Speaker 89 ms.
+
 Apple's filter also works alone when the sound output does not run at 48 kHz. Then Voices is about 45 ms behind and Main Speaker about 86 ms, and more of the music stays.
 
 ## Power and memory
@@ -123,7 +125,7 @@ Apple's filter also works alone when the sound output does not run at 48 kHz. Th
 | Voices | about 2 W | 38 MB |
 | Main Speaker | about 2.5 W | 153 MB |
 
-Power is the extra power that the whole processor uses while Shushed runs. It was read from the processor's own sensor, in runs with and without the app in random order, and it is accurate to about half a watt. Version 0.5.0 took 1.4 W and 1.2 W in the same test. The shorter delay has this price: in the third setting above, Voices takes only 0.8 W. Memory is that of the whole app with its window closed.
+Power is the extra power that the whole processor uses while Shushed runs. It was read from the processor's own sensor, in runs with and without the app in random order, and it is accurate to about half a watt. Version 0.5.0 took 1.4 W and 1.2 W in the same test. The shorter delay has this price. In the third setting, which Shushed uses on battery, Voices takes only 0.8 W. That was measured with the Mac plugged in. Memory is that of the whole app with its window closed.
 
 On the M4, Voices takes 20% of one processor core and Main Speaker 63%.
 

@@ -167,7 +167,7 @@ The Voices mode keeps someone who sings without a band. In a song, it depends on
 <details>
 <summary>Why is the sound a little late?</summary>
 
-The filters need 33 ms to separate a voice from music, because they have to hear a little of what comes next. Capturing and playing the sound takes about 5 ms more. Main Speaker runs another model, which adds 40 ms. In the tests behind [ITU-R BT.1359](https://www.itu.int/rec/R-REC-BT.1359/en), viewers noticed late sound from about 125 ms, so the voice still matches the lips in both modes.
+The filters need 33 ms to separate a voice from music, because they have to hear a little of what comes next. Capturing and playing the sound takes about 5 ms more. Main Speaker runs another model, which adds 40 ms. On battery, Shushed saves power by doing half of the network's work. Then the sound comes 11 ms later than when your Mac is plugged in. In the tests behind [ITU-R BT.1359](https://www.itu.int/rec/R-REC-BT.1359/en), viewers noticed late sound from about 125 ms, so the voice still matches the lips in both modes.
 
 </details>
 

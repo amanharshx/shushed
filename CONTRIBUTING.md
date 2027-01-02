@@ -48,7 +48,7 @@ These rules keep the app what it is:
 | `src/cover.rs` | Helps out where the network takes a voice for noise |
 | `vendor/dpdfnet`, `build.rs` | The engine that Ceva wrote for the network, and how it gets into the app |
 | `src/speaker.rs`, `src/attunz.rs` | Main Speaker: who is talking, and the model that follows them |
-| `src/controller.rs`, `src/recovery.rs` | Starts, stops and replaces filters without a gap, and when to try again after something went wrong |
+| `src/controller.rs`, `src/recovery.rs` | Starts, stops and replaces filters without a gap, when to try again after something went wrong, and how much work the network gets |
 | `src/app.rs`, `src/window.rs`, `src/scope.rs` | The app, its window, and the moving picture |
 | `src/permission.rs` | Asks macOS whether the app may hear others |
 | `scripts/clean-mac.py` | Tries the finished app on a fresh Mac at GitHub before every release |
