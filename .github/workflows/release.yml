@@ -63,6 +63,8 @@ jobs:
     environment:
       name: release
       deployment: false
+    outputs:
+      sha256: ${{ steps.sign.outputs.sha256 }}
     env:
       # The certificate, and a spare one for the day its key is lost. The spare key has never been on GitHub. When someone allows
       # the app, macOS remembers both, and it asks again for a release with any other certificate. If the key is ever stolen,
@@ -74,6 +76,7 @@ jobs:
         with:
           name: app
       - name: Sign the app
+        id: sign
         run: |
           shasum -a 256 -c Shushed.zip.sha256
           ditto -x -k Shushed.zip .
@@ -93,10 +96,15 @@ jobs:
 
           codesign --verify --strict -R="$requirement" Shushed.app
           # macOS keeps this text and compares every update with it.
-          [[ "$(codesign -d -r- Shushed.app 2> /dev/null)" == "designated => $requirement" ]]
+          kept="$(codesign -d -r- Shushed.app 2> /dev/null)"
+          if [[ "$kept" != "designated => $requirement" ]]; then
+            echo "macOS would keep another text: $kept"
+            exit 1
+          fi
 
           ditto -c -k --keepParent Shushed.app Shushed.zip
           shasum -a 256 Shushed.zip > Shushed.zip.sha256
+          echo "sha256=$(cut -d ' ' -f 1 Shushed.zip.sha256)" >> "$GITHUB_OUTPUT"
         env:
           KEY: ${{ secrets.SIGNING_CERTIFICATE }}
           PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
@@ -114,7 +122,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-26]
+        # GitHub's name for a Mac with macOS 27 is xcode-27.
+        os: [macos-15, macos-26, xcode-27]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     steps:
@@ -144,6 +153,10 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: app
+      - name: Is it the app that was signed?
+        run: echo "$SIGNED  Shushed.zip" | sha256sum --check
+        env:
+          SIGNED: ${{ needs.sign.outputs.sha256 }}
       - run: |
           gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes
           gh release upload "$GITHUB_REF_NAME" --clobber Shushed.zip Shushed.zip.sha256

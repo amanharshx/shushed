@@ -259,14 +259,21 @@ on_screen('click button "Continue" of window 1')
 wait_for("permission prompt again", lambda: "Allow" in on_screen("get name of every button of window 1", PROMPT))
 on_screen('click (first button of window 1 whose name starts with "Don")', PROMPT)
 wait_for("refused", lambda: "hear your apps" in texts())
-set_permission(True)
-wait_for("starts by itself once allowed", started)
-time.sleep(3)  # Main Speaker begins with the filter of Voices. Until it has its own, choosing Voices changes nothing.
-set_permission(False)
-on_screen('click menu item "Voices" of menu "Play" of menu bar item "Play" of menu bar 1')
-wait_for("starts no filter that would hear nothing", lambda: "hear your apps" in texts())
-set_permission(True)
-wait_for("starts by itself again", started)
+if int(run("sw_vers", "-productVersion").split(".")[0]) < 27:
+    set_permission(True)
+    wait_for("starts by itself once allowed", started)
+    time.sleep(3)  # Main Speaker begins with the filter of Voices. Until it has its own, choosing Voices changes nothing.
+    set_permission(False)
+    on_screen('click menu item "Voices" of menu "Play" of menu bar item "Play" of menu bar 1')
+    wait_for("starts no filter that would hear nothing", lambda: "hear your apps" in texts())
+    set_permission(True)
+    wait_for("starts by itself again", started)
+else:
+    # Since macOS 27, no other program can write into macOS's list. So macOS has to ask once more.
+    quit_app("quits without the permission")
+    run("tccutil", "reset", "AudioCapture", "com.amanharshx.shushed")
+    first_start("an app that was refused before")
+    on_screen('click menu item "Voices" of menu "Play" of menu bar item "Play" of menu bar 1')
 on_screen('click menu item "Main Speaker" of menu "Play" of menu bar item "Play" of menu bar 1')
 quit_app("quits while it starts")
 # At any moment, also while another thread loads the speaker model.
@@ -280,9 +287,10 @@ for moment in (0.3, 0.6, 0.9, 1.2, 1.5):
 this = OUT / "this" / APP.name
 this.parent.mkdir()
 APP.rename(this)
-run("curl", "-sSfLo", OUT / "last.zip", LAST, seconds=120)
+subprocess.run(["curl", "-sSfLo", OUT / "last.zip", LAST], check=True, timeout=120)
 run("ditto", "-x", "-k", OUT / "last.zip", APP.parent)
 run("tccutil", "reset", "AudioCapture", "com.amanharshx.shushed")
+run("defaults", "delete", "com.amanharshx.shushed")
 first_start("the last release")
 quit_app("the last release quits")
 requirement = run("codesign", "-d", "-r-", APP).split("designated => ")[1]
@@ -291,6 +299,8 @@ this.rename(APP)
 if subprocess.run(["codesign", "--verify", f"-R={requirement}", APP]).returncode == 0:
     run("open", APP)
     wait_for("an update that keeps the permission", started)
+elif os.environ["GITHUB_REF_TYPE"] == "tag" and "certificate leaf" in requirement:
+    fail("with this release, macOS would ask every user again. Only after a stolen key is that right, and then this test has to go")
 else:
     first_start("an update that macOS takes for another app")
 quit_app("the update quits")
